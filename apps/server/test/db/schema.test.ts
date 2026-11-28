@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import { memories, notes, projectFileRevisions, projectFiles, projects, reportAttachments, reportDocuments, reportJobs, reports, reportTranscripts } from '../../src/db/schema.js';
+import { memories, notes, projectFileRevisions, projectFiles, projects, reportAttachments, reportDocuments, reportJobs, reports, reportTranscripts, thoughts } from '../../src/db/schema.js';
 import { seedProject, useTestDb } from '../helpers.js';
 
 const db = useTestDb();
@@ -131,5 +131,14 @@ describe('schema', () => {
     await expect(db.insert(reportJobs).values({ attachmentId: a!.id, kind: 'parse' })).rejects.toMatchObject({ cause: { code: '23505' } });
     await db.delete(reportAttachments);
     expect(await db.select().from(reportDocuments)).toEqual([]);
+  });
+
+  it('keeps playbook slugs unique and in shape, and lets any number of thoughts have none', async () => {
+    const row = (slug: string | null) => ({ title: 'T', source: 'human' as const, editedBy: 'human', slug });
+    await db.insert(thoughts).values([row(null), row(null), row('move-project')]);
+    await expect(db.insert(thoughts).values(row('move-project'))).rejects.toMatchObject({ cause: { code: '23505', constraint_name: 'thoughts_slug_idx' } });
+    for (const bad of ['cafe', 'cafebabe-tools', 'Move', 'g', 'g'.repeat(41), 'go--on', '-go']) {
+      await expect(db.insert(thoughts).values(row(bad)), bad).rejects.toMatchObject({ cause: { message: expect.stringMatching(/thoughts_slug_form/) } });
+    }
   });
 });

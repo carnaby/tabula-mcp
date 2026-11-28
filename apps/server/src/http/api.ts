@@ -156,12 +156,13 @@ export const apiRoutes: FastifyPluginAsync<{ db: Db; config: Config; store: Medi
         tag: z.string().optional(),
         archived: z.enum(['true', 'false', 'all']).optional(),
         source: z.enum(['agent', 'human']).optional(),
+        playbooks: z.enum(['true', 'false']).optional(),
         ...paging(THOUGHT_SORTS),
       }),
       req.query,
     );
     const archived = q.archived === 'all' ? 'all' : q.archived === 'true';
-    return pageThoughts(db, { ...q, archived });
+    return pageThoughts(db, { ...q, archived, playbooks: q.playbooks === 'true' });
   });
   app.get('/thoughts/tags', () => thoughtTags(db));
   app.get('/thoughts/:id', async (req) => {
@@ -183,6 +184,7 @@ export const apiRoutes: FastifyPluginAsync<{ db: Db; config: Config; store: Medi
       z.object({
         title: z.string().optional(), body: z.string().optional(), tags, pinned: z.boolean().optional(),
         archived: z.boolean().optional(), expectedVersion: z.number().int().positive().optional(),
+        slug: z.string().nullable().optional(),
       }),
       req.body,
     );

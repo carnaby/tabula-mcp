@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DomainError } from '../../src/domain/errors.js';
 import {
-  isAgentLabel, normalizeModel, normalizeTags, validateMemoryText, validateNoteText, validateProjectSlug,
+  isAgentLabel, normalizeModel, normalizeSlug, normalizeTags, validateMemoryText, validateNoteText, validateProjectSlug,
 } from '../../src/domain/validation.js';
 
 const fails = (fn: () => unknown, re: RegExp) => {
@@ -67,5 +67,18 @@ describe('isAgentLabel', () => {
   it('is the rule of agent labels and connection names', () => {
     for (const ok of ['claude-code', 'tabula-cli', 'gemini_cli.2', 'x'.repeat(40)]) expect(isAgentLabel(ok), ok).toBe(true);
     for (const bad of ['', 'human', 'Claude', 'a b', 'x'.repeat(41), 'é']) expect(isAgentLabel(bad), bad).toBe(false);
+  });
+});
+
+describe('normalizeSlug', () => {
+  it('trims and lowercases, and reads null or blank as no slug', () => {
+    expect(normalizeSlug(undefined)).toBeUndefined();
+    expect(normalizeSlug(null)).toBeNull();
+    expect(normalizeSlug('  ')).toBeNull();
+    expect(normalizeSlug(' Move-Project ')).toBe('move-project');
+  });
+  it('refuses an invalid slug with the reason', () => {
+    fails(() => normalizeSlug('cafe'), /^slug "cafe" is invalid: a slug needs a letter from g to z/);
+    fails(() => normalizeSlug(' cafebabe-tools '), /^slug "cafebabe-tools" is invalid: a slug must not start with 8 hex characters/);
   });
 });

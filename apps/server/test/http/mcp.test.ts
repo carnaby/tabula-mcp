@@ -374,6 +374,35 @@ describe('MCP endpoint', () => {
     await client.close();
   });
 
+  it('calls up a playbook by tabula:<slug>, lists playbooks on request and refuses a taken slug', async () => {
+    const client = await connect('/mcp', bearer);
+    const save = async (title: string, slug: string) => client.callTool({ name: 'save_thought', arguments: { model: 'claude-opus-5-5', title, body: 'When to use: before a release.', tags: ['procedure'], slug } });
+    const saved = JSON.parse(textOf(await save('Review a project', 'reviewprompt'))) as { id: string };
+    const got = (await client.callTool({ name: 'get', arguments: { id: 'tabula:reviewprompt' } })).content as Content;
+    expect(got[0]!.text).toMatch(/^tabula:[0-9a-f]{8} · thought \(playbook tabula:reviewprompt\) · Review a project\nA playbook of the user\./);
+    expect(JSON.parse(got[1]!.text)).toMatchObject({ id: saved.id, slug: 'reviewprompt' });
+    expect(JSON.parse(textOf(await client.callTool({ name: 'find_thoughts', arguments: { playbooks: true } })))).toMatchObject([
+      { id: saved.id, slug: 'reviewprompt', snippet: 'When to use: before a release.' },
+    ]);
+    expect(textOf(await save('Another', 'reviewprompt'))).toMatch(/^400: slug "reviewprompt" is already used by thought tabula:[0-9a-f]{8} \(Review a project\); choose another slug$/);
+    const off = await client.callTool({ name: 'update_thought', arguments: { model: 'claude-opus-5-5', id: saved.id, slug: null } });
+    expect(off.isError).toBeFalsy();
+    expect(textOf(await client.callTool({ name: 'get', arguments: { id: 'tabula:reviewprompt' } }))).toBe('404: no playbook has slug "reviewprompt"; find_thoughts with playbooks: true lists them');
+    await client.close();
+  });
+
+  it('mentions playbooks only in the References paragraph and the four thought tools', async () => {
+    const client = await connect('/mcp', bearer);
+    const ins = client.getInstructions()!;
+    expect(ins).toContain("(e.g. tabula:reviewprompt) refers to one of the user's playbooks");
+    expect(ins.split('\n').filter((l) => /playbook/i.test(l)).every((l) => l.startsWith('References:'))).toBe(true);
+    const { tools } = await client.listTools();
+    const withPlaybooks = ['get', 'save_thought', 'update_thought', 'find_thoughts'];
+    for (const t of tools) expect(/playbook/i.test(t.description!), t.name).toBe(withPlaybooks.includes(t.name));
+    expect(tools.find((t) => t.name === 'find_thoughts')!.description).toContain('use it only when the user asks for their playbooks or to find one');
+    await client.close();
+  });
+
   it('returns domain errors as tool errors with the status prefix', async () => {
     const h = await createMemory(db, { projectId: 'demo', kind: 'rule', title: 'Human', body: 'b', source: 'human' });
     const client = await connect('/mcp', bearer);

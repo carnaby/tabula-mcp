@@ -1,0 +1,3 @@
+ALTER TABLE "thoughts" ADD COLUMN "slug" text;--> statement-breakpoint
+CREATE UNIQUE INDEX "thoughts_slug_idx" ON "thoughts" USING btree ("slug") WHERE "thoughts"."slug" IS NOT NULL;--> statement-breakpoint
+ALTER TABLE "thoughts" ADD CONSTRAINT "thoughts_slug_form" CHECK ("thoughts"."slug" IS NULL OR (char_length("thoughts"."slug") BETWEEN 2 AND 40 AND "thoughts"."slug" ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND "thoughts"."slug" ~ '[g-z]' AND "thoughts"."slug" !~ '^[0-9a-f]{8}'));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findRef, refOf, refQuery, splitRefs } from '../src/refs.js';
+import { findRef, playbookSlugProblem, refOf, refQuery, slugRef, splitRefs } from '../src/refs.js';
 
 const ID = 'd86d86e7-1234-4000-8000-000000000000';
 
@@ -84,5 +84,48 @@ describe('findRef', () => {
   it('gives the index and length of the first reference', () => {
     expect(findRef('ab tabula:D86D86E7 cd')).toEqual({ index: 3, length: 15, ref: 'tabula:d86d86e7' });
     expect(findRef('nothing')).toBeNull();
+  });
+});
+
+describe('playbookSlugProblem', () => {
+  it('accepts lowercase words joined by single dashes, 2 to 40 characters, with a letter from g to z', () => {
+    for (const s of ['reviewprompt', 'move-project', 'vault', 'go', 'x1', `${'z'.repeat(39)}a`, '2fa-tools', 'abcdefg1']) {
+      expect(playbookSlugProblem(s), s).toBeNull();
+    }
+  });
+  it('refuses wrong lengths, characters and dashes', () => {
+    for (const s of ['', 'g', 'g'.repeat(41)]) expect(playbookSlugProblem(s), s).toMatch(/2 to 40 characters/);
+    for (const s of ['Move', 'move_project', 'move project', '-go', 'go-', 'go--on', 'žaba']) {
+      expect(playbookSlugProblem(s), s).toMatch(/lowercase letters a-z, digits and single dashes/);
+    }
+  });
+  it('refuses what reads as a record id', () => {
+    for (const s of ['cafebabe-tools', '12345678go', 'deadbeef']) expect(playbookSlugProblem(s), s).toMatch(/must not start with 8 hex characters/);
+    for (const s of ['cafe', '1234', 'abc-def']) expect(playbookSlugProblem(s), s).toMatch(/letter from g to z/);
+  });
+});
+
+describe('slugRef', () => {
+  it('reads tabula: and a slug in any case, with spaces after the prefix and what a chat wraps it in', () => {
+    for (const q of ['tabula:move-project', 'TABULA:Move-Project', ' tabula: move-project ', '`tabula:move-project`', '**tabula:move-project**.', '(tabula:move-project),', '“tabula:move-project”']) {
+      expect(slugRef(q), q).toBe('move-project');
+    }
+  });
+  it('is null for references by id, invalid slugs and anything else', () => {
+    for (const q of ['tabula:d86d86e7', 'tabula:cafe', 'tabula:cafebabe-tools', 'tabula:g', 'tabula:move_project', 'move-project', 'see tabula:move-project', 'tabula:', '#move', '[tabula:vault](https://example.com)']) {
+      expect(slugRef(q), q).toBeNull();
+    }
+  });
+});
+
+describe('references in text never catch a slug', () => {
+  it('leaves every valid slug as plain text', () => {
+    for (const slug of ['reviewprompt', 'move-project', 'vault', 'cafe123-x', 'abcdef0-go', 'abcdefg1']) {
+      const text = `see tabula:${slug} now`;
+      expect(playbookSlugProblem(slug), slug).toBeNull();
+      expect(findRef(text), slug).toBeNull();
+      expect(splitRefs(text), slug).toEqual([text]);
+      expect(refQuery(`tabula:${slug}`), slug).toBeNull();
+    }
   });
 });

@@ -77,3 +77,7 @@ export function loggableError(err: unknown, depth = 0): unknown {
   if (cause !== undefined) Object.defineProperty(copy, 'cause', { value: cause, writable: true, configurable: true });
   return copy;
 }
+
+/** Postgres 23505, directly or as the cause drizzle wraps it in. */
+export const isUniqueViolation = (e: unknown): boolean =>
+  (e as { code?: unknown } | null)?.code === '23505' || (e as { cause?: { code?: unknown } } | null)?.cause?.code === '23505';

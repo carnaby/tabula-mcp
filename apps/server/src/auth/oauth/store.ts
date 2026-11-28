@@ -1,7 +1,7 @@
 import { and, count, desc, eq, gt, isNull, lte, notExists, or, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client.js';
 import { oauthAccessTokens, oauthClients, oauthCodes, oauthConnections, oauthPending, oauthRefreshTokens } from '../../db/schema.js';
-import { badRequest, conflict, notFound } from '../../domain/errors.js';
+import { badRequest, conflict, isUniqueViolation, notFound } from '../../domain/errors.js';
 import { connectionNameProblem } from '../names.js';
 import { hashSecret, newSecret } from '../secrets.js';
 import type { ResourceKind } from '../settings.js';
@@ -34,9 +34,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Ids from outside are checked before they reach a uuid column: Postgres answers a malformed one with an error, not a miss. */
 export const isUuid = (s: string): boolean => UUID.test(s);
 
-/** Postgres 23505, directly or as the cause drizzle wraps it in. */
-export const isUniqueViolation = (e: unknown): boolean =>
-  (e as { code?: unknown } | null)?.code === '23505' || (e as { cause?: { code?: unknown } } | null)?.cause?.code === '23505';
+export { isUniqueViolation } from '../../domain/errors.js';
 
 // ── clients ──────────────────────────────────────────────────────────────
 

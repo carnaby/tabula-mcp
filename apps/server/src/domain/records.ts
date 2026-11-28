@@ -1,13 +1,13 @@
 import { sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
-import { REF_PREFIX, refOf } from '@tabula/shared/refs';
+import { REF_PREFIX, refOf, slugRef } from '@tabula/shared/refs';
 import { DomainError, notFound } from './errors.js';
 import { getFileById, type ProjectFile } from './files.js';
 import { parseIdRef, shortIds } from './ids.js';
 import { getMemory, type Memory } from './memories.js';
 import { getNote, type Note } from './notes.js';
 import { type Attachment, getAttachment, getReport, type Report } from './reports.js';
-import { getThought, type Thought } from './thoughts.js';
+import { getThought, getThoughtBySlug, type Thought } from './thoughts.js';
 
 export type RecordType = 'memory' | 'note' | 'thought' | 'report' | 'file' | 'attachment';
 
@@ -80,11 +80,26 @@ export async function recordCandidates(db: Db, prefix: string, legacy: boolean):
 }
 
 /**
- * The record a reference points at: `tabula:` + 4–32 hex, a full uuid, or the old `#xxxx` (see IdRef for its
- * narrower scope). Inactive records are found as well; their state is in the record.
+ * The record a reference points at: `tabula:` + the slug of a playbook (a thought), `tabula:` + 4–32 hex, a full
+ * uuid, or the old `#xxxx` (see IdRef for its narrower scope). The slug form is tried first; a slug never reads as
+ * hex. Inactive records are found as well; their state is in the record.
  */
 export async function resolveRecord(db: Db, raw: string): Promise<ResolvedRecord> {
-  const ref = parseIdRef(raw);
+  const slug = slugRef(raw);
+  if (slug !== null) {
+    const thought = await getThoughtBySlug(db, slug);
+    if (!thought) throw notFound(`no playbook has slug "${slug}"; find_thoughts with playbooks: true lists them`);
+    return { type: 'thought', record: thought };
+  }
+  let ref: ReturnType<typeof parseIdRef>;
+  try {
+    ref = parseIdRef(raw);
+  } catch (e) {
+    if (e instanceof DomainError && e.code === 'bad_request') {
+      throw new DomainError('bad_request', `${e.message}; ${REF_PREFIX} also takes the slug of a playbook (e.g. ${REF_PREFIX}move-project)`);
+    }
+    throw e;
+  }
   if (ref.kind === 'full') {
     const found = await byId(db, ref.id);
     if (!found) throw notFound(`no record has id ${ref.id}`);

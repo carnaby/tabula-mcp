@@ -50,3 +50,33 @@ export function splitRefs(text: string): Array<string | { ref: string }> {
   if (rest) out.push(rest);
   return out;
 }
+
+export const PLAYBOOK_SLUG_MIN = 2;
+export const PLAYBOOK_SLUG_MAX = 40;
+
+/**
+ * Why an already lowercased playbook slug is not allowed, or null when it is. Two rules keep `tabula:<slug>` apart
+ * from a record's reference: a slug must not start with 8 hex characters (`REF_IN_TEXT` would turn the text into a
+ * link to a record), and it needs a letter from g to z (`parseIdRef` takes 4 to 32 hex characters as an id prefix,
+ * so a slug of hex characters only would be read as an id). Checked in the order length, form, hex start, g-z.
+ */
+export function playbookSlugProblem(slug: string): string | null {
+  if (slug.length < PLAYBOOK_SLUG_MIN || slug.length > PLAYBOOK_SLUG_MAX) return 'a slug has 2 to 40 characters';
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) {
+    return 'a slug uses lowercase letters a-z, digits and single dashes between them (e.g. move-project)';
+  }
+  if (/^[0-9a-f]{8}/.test(slug)) return "a slug must not start with 8 hex characters (0-9, a-f), which read as a record's reference";
+  if (!/[g-z]/.test(slug)) return 'a slug needs a letter from g to z, or tabula:<slug> would read as a record id';
+  return null;
+}
+
+/**
+ * The slug a query consists of when it is `tabula:` and a valid slug (any case, wrappers and trailing punctuation
+ * of a chat ignored), lowercased; null for anything else, including a reference by id.
+ */
+export function slugRef(q: string): string | null {
+  const v = q.trim().toLowerCase().replace(WRAP_START, '').replace(WRAP_END, '');
+  if (!v.startsWith(REF_PREFIX)) return null;
+  const slug = v.slice(REF_PREFIX.length).trim();
+  return playbookSlugProblem(slug) === null ? slug : null;
+}

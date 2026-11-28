@@ -1,4 +1,4 @@
-import { REF_PREFIX, refOf } from '@tabula/shared/refs';
+import { REF_PREFIX, refOf, slugRef } from '@tabula/shared/refs';
 import type { Db } from '../db/client.js';
 import { DomainError } from './errors.js';
 import { parseIdRef } from './ids.js';
@@ -17,6 +17,8 @@ const messageTarget = (m: Message): UiRefTarget => ({ ref: refOf(m.id), type: 'm
  * never means a message.
  */
 export async function resolveForUi(db: Db, raw: string): Promise<UiRefTarget> {
+  // A playbook slug names a thought only: no message candidates, no message fallback.
+  if (slugRef(raw) !== null) return refTarget(await resolveRecord(db, raw));
   const ref = parseIdRef(raw);
   if (ref.kind === 'prefix' && !ref.legacy) {
     const list = [...(await recordCandidates(db, ref.prefix, false)), ...(await messageCandidates(db, ref.prefix))];

@@ -125,7 +125,19 @@ describe('recall', () => {
     // include_state: false never returns state, whatever the agent.
     const lean = await recall(db, 'acme', { agent: 'ships-3d', includeState: false });
     expect(lean.text).not.toContain('Handoff of ships-3d');
-    expect(lean.text).toContain(hookNote('acme', ['acme-agent', 'newcomer', 'ships-3d']));
+    // ...but it carries the agent's own role line (the disk flavour), not the generic hook note.
+    expect(lean.text).toContain(roleText('acme', { kind: 'role', name: 'ships-3d', others: ['acme-agent', 'newcomer'] }, 'disk'));
+    expect(lean.text).not.toContain(hookNote('acme', ['acme-agent', 'newcomer', 'ships-3d']));
+  });
+
+  it('does not include a handoff file of the agent that is not state-flagged', async () => {
+    await seedProject(db, 'acme');
+    await agent('acme', 'ships-3d');
+    await file('acme', 'docs/handoff/ships-3d.md', 'Unflagged handoff');
+    const d = await recall(db, 'acme', { agent: 'ships-3d' });
+    expect(d.text).toContain('your role in project acme is ships-3d.');
+    expect(d.text).not.toContain('Unflagged handoff');
+    expect(d.text).not.toContain('## Project state');
   });
 
   it('with one agent behaves as if it was given', async () => {

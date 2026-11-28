@@ -282,16 +282,35 @@ describe('tabula prompt --hook', { timeout: 60_000 }, () => {
     expect(existsSync(sessionFile())).toBe(false);
   });
 
-  it('says nothing and keeps the file for any other prompt, another session and an unsafe session id', async () => {
+  it('says nothing and keeps the file for another session, an unsafe session id and input that is no prompt', async () => {
     pending();
-    for (const p of ['fix the bug', 'ships-3d please', 'none of them', 'ships-3d..', '']) {
-      expect(await run(p), p).toMatchObject({ code: 0, stdout: '', stderr: '' });
-    }
     expect(await run('docs', promptInput('docs', { session_id: 'other' }))).toMatchObject({ code: 0, stdout: '', stderr: '' });
     expect(await run('docs', promptInput('docs', { session_id: '../s1' }))).toMatchObject({ code: 0, stdout: '' });
     expect(await run('docs', 'not json')).toMatchObject({ code: 0, stdout: '' });
     expect(await run('docs', promptInput(5))).toMatchObject({ code: 0, stdout: '' });
-    expect(existsSync(sessionFile())).toBe(true);
+    expect(JSON.parse(readFileSync(sessionFile(), 'utf8')).misses).toBeUndefined();
+  });
+
+  it('says nothing for any other prompt and keeps the question for one more prompt', async () => {
+    for (const p of ['fix the bug', 'ships-3d please', 'none of them', 'ships-3d..', '']) {
+      pending();
+      expect(await run(p), p).toMatchObject({ code: 0, stdout: '', stderr: '' });
+      expect(JSON.parse(readFileSync(sessionFile(), 'utf8')).misses, p).toBe(1);
+    }
+  });
+
+  it('answers on the second prompt, but drops the question after two prompts that are no answer', async () => {
+    pending();
+    expect(await run('fix the bug')).toMatchObject({ code: 0, stdout: '' });
+    const r = await run('ships-3d');
+    expect(r.stdout).toBe(answer({ sessionTitle: 'ships-3d', additionalContext: 'ROLE ships-3d' }));
+    expect(existsSync(sessionFile())).toBe(false);
+
+    pending();
+    expect(await run('fix the bug')).toMatchObject({ code: 0, stdout: '' });
+    expect(await run('and another thing')).toMatchObject({ code: 0, stdout: '' });
+    expect(existsSync(sessionFile())).toBe(false);
+    expect(await run('none')).toMatchObject({ code: 0, stdout: '', stderr: '' });
   });
 
   it('says nothing without a pending file, with a damaged one, and for names of Object.prototype', async () => {

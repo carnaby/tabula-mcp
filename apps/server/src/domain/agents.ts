@@ -47,19 +47,20 @@ export type RoleChoice =
   | { kind: 'off' }
   | { kind: 'role'; name: string; others: string[] }
   | { kind: 'ask'; agents: string[] }
-  /** `title` as given (trimmed); `name` is the new agent it would create, or null when the title is no valid name. */
-  | { kind: 'unknown'; title: string; name: string | null; agents: string[] };
+  /** `title` as given (trimmed); `name` is the new agent it would create (the normalised title, always a valid name). */
+  | { kind: 'unknown'; title: string; name: string; agents: string[] };
 
-/** The role of a session from the agents of its project and its title (case and surrounding spaces do not matter). */
+/**
+ * The role of a session from the agents of its project and its title (case and surrounding spaces do not matter). A title
+ * that is neither an agent nor a valid agent name ("Fix login bug": an automatic title) counts as no title.
+ */
 export function chooseRole(i: { agents: string[]; title?: string | null; rolesEnabled: boolean }): RoleChoice {
   if (!i.rolesEnabled) return { kind: 'off' };
   const title = (i.title ?? '').trim();
-  if (title) {
-    const wanted = title.toLowerCase();
-    if (i.agents.includes(wanted)) return { kind: 'role', name: wanted, others: i.agents.filter((a) => a !== wanted) };
-    // The project slug is not known here, so the `<project>-agent` exemption cannot apply to a new name.
-    return { kind: 'unknown', title, name: SLUG.test(wanted) && wanted !== NO_ROLE ? wanted : null, agents: i.agents };
-  }
+  const wanted = title.toLowerCase();
+  if (i.agents.includes(wanted)) return { kind: 'role', name: wanted, others: i.agents.filter((a) => a !== wanted) };
+  // The project slug is not known here, so the `<project>-agent` exemption cannot apply to a new name.
+  if (title && SLUG.test(wanted) && wanted !== NO_ROLE) return { kind: 'unknown', title, name: wanted, agents: i.agents };
   const [only] = i.agents;
   if (i.agents.length === 1 && only !== undefined) return { kind: 'role', name: only, others: [] };
   return { kind: 'ask', agents: i.agents };
@@ -89,9 +90,7 @@ export function roleText(project: string, c: RoleChoice, client: RoleClient): st
     case 'unknown': {
       if (client === 'mcp') throw new Error('roleText: an unknown title never reaches recall over MCP');
       const head = `Tabula: this session is named "${c.title}", but project ${project} has no agent of that name (agents: ${c.agents.join(', ')}).`;
-      const create = c.name
-        ? `a new agent ${c.name} (its files docs/agents/${c.name}.md and docs/handoff/${c.name}.md are created at its first handoff), `
-        : '';
+      const create = `a new agent ${c.name} (its files docs/agents/${c.name}.md and docs/handoff/${c.name}.md are created at its first handoff), `;
       return `${head} Ask the user: ${create}one of the existing agents, or no role. Read no handoff until they answer.`;
     }
   }
@@ -105,9 +104,9 @@ export function noRoleText(): string {
 export function hookNote(project: string, agents: string[]): string {
   const [only] = agents;
   if (agents.length === 1 && only !== undefined) {
-    return `Tabula: the agent of project ${project} is ${only}. Follow the "Tabula:" role line the SessionStart hook printed; without one, take the role ${only}: read docs/handoff/${only}.md and docs/agents/${only}.md, say "Role: ${only}" and use these two files at handoff.`;
+    return `Tabula: the agent of project ${project} is ${only}. Follow the "Tabula:" role line a hook printed (at session start or after the user's answer); without one, take the role ${only}: read docs/handoff/${only}.md and docs/agents/${only}.md, say "Role: ${only}" and use these two files at handoff.`;
   }
-  return `Tabula: project ${project} has the agents ${agents.join(', ')}. Follow the "Tabula:" role line the SessionStart hook printed; without one, ask the user which role to take, or none, before reading any handoff.`;
+  return `Tabula: project ${project} has the agents ${agents.join(', ')}. Follow the "Tabula:" role line a hook printed (at session start or after the user's answer); without one, ask the user which role to take, or none, before reading any handoff.`;
 }
 
 /** The body of a new agent's knowledge file ("Add agent"). */

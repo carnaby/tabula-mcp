@@ -218,6 +218,13 @@
       "when": 1795894564954,
       "tag": "0030_roles_enabled",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1795898208570,
+      "tag": "0031_roles_off_legacy_state",
+      "breakpoints": true
     }
   ]
 }

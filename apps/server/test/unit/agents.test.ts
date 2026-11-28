@@ -29,18 +29,26 @@ describe('chooseRole', () => {
     expect(chooseRole({ agents: ['a', 'b'], title: ' New-One ', ...on })).toEqual({
       kind: 'unknown', title: 'New-One', name: 'new-one', agents: ['a', 'b'],
     });
-    expect(chooseRole({ agents: ['a'], title: 'Ships 3D', ...on })).toEqual({
-      kind: 'unknown', title: 'Ships 3D', name: null, agents: ['a'],
-    });
+    expect(chooseRole({ agents: ['a'], title: 'statoin-3d', ...on })).toMatchObject({ kind: 'unknown', name: 'statoin-3d' });
+  });
+
+  it('counts a title that is no valid agent name (an automatic title) as no title', () => {
+    for (const title of ['Fix login bug', 'Ships 3D', 'none', 'Bad_Name', 'x'.repeat(41)]) {
+      expect(chooseRole({ agents: ['a'], title, ...on })).toEqual({ kind: 'role', name: 'a', others: [] });
+      expect(chooseRole({ agents: ['a', 'b'], title, ...on })).toEqual({ kind: 'ask', agents: ['a', 'b'] });
+    }
+  });
+
+  it('takes an existing agent named exactly <project>-agent even when it is longer than 40 characters', () => {
+    const long = `${'p'.repeat(40)}-agent`;
+    expect(chooseRole({ agents: [long, 'b'], title: long, ...on })).toEqual({ kind: 'role', name: long, others: ['b'] });
   });
 
   it('never gives a named session the only agent when the title differs', () => {
     expect(chooseRole({ agents: ['acme-agent'], title: 'other', ...on })).toMatchObject({ kind: 'unknown', name: 'other' });
   });
 
-  it('does not offer "none" or a 41-character name as a new agent', () => {
-    expect(chooseRole({ agents: ['a'], title: 'none', ...on })).toMatchObject({ kind: 'unknown', name: null });
-    expect(chooseRole({ agents: ['a'], title: 'x'.repeat(41), ...on })).toMatchObject({ kind: 'unknown', name: null });
+  it('offers a 40-character name as a new agent', () => {
     expect(chooseRole({ agents: ['a'], title: 'x'.repeat(40), ...on })).toMatchObject({ kind: 'unknown', name: 'x'.repeat(40) });
   });
 });
@@ -82,12 +90,9 @@ describe('roleText', () => {
     );
   });
 
-  it('unknown, disk, with and without a valid new name', () => {
+  it('unknown, disk', () => {
     expect(roleText('acme', { kind: 'unknown', title: 'New-One', name: 'new-one', agents: ['a', 'b'] }, 'disk')).toBe(
       'Tabula: this session is named "New-One", but project acme has no agent of that name (agents: a, b). Ask the user: a new agent new-one (its files docs/agents/new-one.md and docs/handoff/new-one.md are created at its first handoff), one of the existing agents, or no role. Read no handoff until they answer.',
-    );
-    expect(roleText('acme', { kind: 'unknown', title: 'Ships 3D', name: null, agents: ['a'] }, 'disk')).toBe(
-      'Tabula: this session is named "Ships 3D", but project acme has no agent of that name (agents: a). Ask the user: one of the existing agents, or no role. Read no handoff until they answer.',
     );
   });
 
@@ -104,10 +109,10 @@ describe('noRoleText, hookNote and agentFileTemplate', () => {
       'Tabula: no role for this session. Read no handoff and write none at handoff. At the end of your first reply say "Role: none".',
     );
     expect(hookNote('acme', ['acme-agent'])).toBe(
-      'Tabula: the agent of project acme is acme-agent. Follow the "Tabula:" role line the SessionStart hook printed; without one, take the role acme-agent: read docs/handoff/acme-agent.md and docs/agents/acme-agent.md, say "Role: acme-agent" and use these two files at handoff.',
+      "Tabula: the agent of project acme is acme-agent. Follow the \"Tabula:\" role line a hook printed (at session start or after the user's answer); without one, take the role acme-agent: read docs/handoff/acme-agent.md and docs/agents/acme-agent.md, say \"Role: acme-agent\" and use these two files at handoff.",
     );
     expect(hookNote('acme', ['a', 'b'])).toBe(
-      'Tabula: project acme has the agents a, b. Follow the "Tabula:" role line the SessionStart hook printed; without one, ask the user which role to take, or none, before reading any handoff.',
+      "Tabula: project acme has the agents a, b. Follow the \"Tabula:\" role line a hook printed (at session start or after the user's answer); without one, ask the user which role to take, or none, before reading any handoff.",
     );
     expect(agentFileTemplate('ships-3d', 'acme')).toBe(
       '# Agent: ships-3d\n\n## Identity and role\nNew agent of project acme; no experience yet. The next sessions fill this file at handoff.\n',

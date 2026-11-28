@@ -1208,7 +1208,8 @@ async function announceRole(repo, api, input) {
 
 /**
  * UserPromptSubmit mode: the answer to the role question of this session's start. No network, never fails. The prompt
- * names an agent (the session is renamed and gets that role's text), or no role; anything else is left alone.
+ * names an agent (the session is renamed and gets that role's text), or no role; anything else is left alone, and
+ * after the second prompt that is no answer the question is dropped.
  */
 async function runPromptHook() {
   setTimeout(() => process.exit(0), HOOK_STDIN_MS + HOOK_EXIT_GRACE_MS).unref();
@@ -1227,6 +1228,10 @@ async function runPromptHook() {
     } else if (Object.hasOwn(texts, answer) && typeof texts[answer] === 'string') {
       output = { sessionTitle: answer, additionalContext: texts[answer] };
     } else {
+      // The first prompt is usually the task, the second the answer; a later prompt is no answer any more.
+      const misses = (Number.isInteger(pending?.misses) ? pending.misses : 0) + 1;
+      if (misses >= 2) rmSync(file, { force: true });
+      else writeSessionFile(input.session_id, { ...pending, misses });
       return 0;
     }
     out(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', ...output } }));

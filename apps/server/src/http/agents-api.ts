@@ -27,7 +27,7 @@ export const agentRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db }) =
     if (choice.kind !== 'ask' && choice.kind !== 'unknown') return { text, choice };
     // Role texts the hook can print once the user has answered, from the files on disk.
     const names = choice.agents;
-    const wanted = choice.kind === 'unknown' && choice.name !== null ? [...names, choice.name] : names;
+    const wanted = choice.kind === 'unknown' ? [...names, choice.name] : names;
     const texts: Record<string, string> = {};
     for (const name of wanted) {
       const role: RoleChoice = { kind: 'role', name, others: names.filter((n) => n !== name) };

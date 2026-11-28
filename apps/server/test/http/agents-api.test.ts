@@ -76,13 +76,15 @@ describe('GET /api/projects/:id/session-start', () => {
     expect(b.noRole).toBe(noRoleText());
   });
 
-  it('for an unknown title that is no valid name has no new-name key; "none" is no name', async () => {
+  it('treats a title that is no valid name (an automatic title) as no title', async () => {
     await addAgent('acme-agent');
-    for (const title of ['Bad_Name', 'none']) {
+    for (const title of ['Bad_Name', 'none', 'Fix login bug']) {
       const b = (await get(`/api/projects/acme/session-start?title=${t(title)}`)).json();
-      expect(b.choice).toMatchObject({ kind: 'unknown', name: null });
-      expect(Object.keys(b.texts)).toEqual(['acme-agent']);
+      expect(b.choice).toEqual({ kind: 'role', name: 'acme-agent', others: [] });
     }
+    await addAgent('ships-3d');
+    const b = (await get(`/api/projects/acme/session-start?title=${t('Fix login bug')}`)).json();
+    expect(b.choice).toEqual({ kind: 'ask', agents: ['acme-agent', 'ships-3d'] });
   });
 
   it('returns an empty text when roles are off, and for global', async () => {

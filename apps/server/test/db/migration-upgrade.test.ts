@@ -345,3 +345,50 @@ describe('notes move into thoughts (migration 0029)', () => {
     }
   });
 });
+
+describe('roles off for legacy state files (migration 0031)', () => {
+  it('keeps roles on only for projects whose state files all belong to an agent', async () => {
+    const name = 'tabula_upgrade_roles';
+    await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    const url = new URL(upgradeUrl);
+    url.pathname = `/${name}`;
+    const c = postgres(url.href, { max: 1, onnotice: () => {} });
+    // path, is_state, deleted
+    type F = [string, boolean, boolean?];
+    const shapes: Record<string, { files: F[]; on: boolean }> = {
+      empty: { files: [], on: true },
+      'default-agent': { files: [['docs/handoff/default-agent-agent.md', true]], on: true },
+      'agent-with-state': { files: [['docs/agents/x.md', false], ['docs/handoff/x.md', true]], on: true },
+      'prefixed-state': { files: [['docs/agents/x.md', false], ['docs/handoff/agent-x.md', true]], on: false },
+      'outside-handoff': { files: [['docs/agents/a.md', false], ['docs/testaments/a.md', true]], on: false },
+      'extra-state': { files: [['docs/agents/x.md', false], ['docs/handoff/x.md', true], ['docs/handoff/archive.md', true]], on: false },
+      'default-with-agents': { files: [['docs/agents/x.md', false], ['docs/handoff/default-with-agents-agent.md', true]], on: false },
+      'deleted-state': { files: [['docs/agents/x.md', false], ['docs/handoff/x.md', true], ['docs/testaments/old.md', true, true]], on: true },
+      'unflagged-handoff': { files: [['docs/handoff/notes.md', false]], on: true },
+    };
+    try {
+      for (const m of migrations.filter((x) => x.file < '0031')) for (const s of m.statements) await c.unsafe(s);
+      await c`INSERT INTO projects (id, name) VALUES ('global', 'global') ON CONFLICT DO NOTHING`;
+      await c`UPDATE projects SET roles_enabled = true WHERE id = 'global'`;
+      for (const [id, shape] of Object.entries(shapes)) {
+        await c`INSERT INTO projects (id, name) VALUES (${id}, ${id})`;
+        for (const [path, isState, deleted] of shape.files) {
+          await c`INSERT INTO project_files (project_id, path, content, sha256, size, updated_by, is_state, deleted_at)
+            VALUES (${id}, ${path}, 'x', 'x', 1, 'cli', ${isState}, ${deleted ? new Date() : null})`;
+        }
+      }
+      await c`INSERT INTO project_files (project_id, path, content, sha256, size, updated_by, is_state)
+        VALUES ('global', 'docs/testaments/g.md', 'x', 'x', 1, 'cli', true)`;
+      for (const m of migrations.filter((x) => x.file >= '0031')) for (const s of m.statements) await c.unsafe(s);
+      const rows = await c`SELECT id, roles_enabled FROM projects WHERE id <> 'global'`;
+      const flags = Object.fromEntries(rows.map((r) => [r.id, r.roles_enabled]));
+      expect(flags).toEqual(Object.fromEntries(Object.entries(shapes).map(([id, s]) => [id, s.on])));
+      // global is excluded: left as it was.
+      expect((await c`SELECT roles_enabled FROM projects WHERE id = 'global'`)[0]!.roles_enabled).toBe(true);
+    } finally {
+      await c.end();
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    }
+  });
+});

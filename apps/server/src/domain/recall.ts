@@ -33,7 +33,11 @@ type RoleView = { roleNote: string; statePath: string | null };
 
 /** The role view of a project with roles on; `agent` is already trimmed and lowercased, '' meaning none. */
 function roleView(project: string, names: string[], agent: string, includeState: boolean): RoleView {
-  if (!includeState) return { roleNote: hookNote(project, names), statePath: null };
+  if (!includeState) {
+    // An agent that asks for its own role gets that role's line (from the files on disk), never state.
+    const roleNote = agent ? roleText(project, { kind: 'role', name: agent, others: names.filter((n) => n !== agent) }, 'disk') : hookNote(project, names);
+    return { roleNote, statePath: null };
+  }
   const choice = chooseRole({ agents: names, title: agent || null, rolesEnabled: true });
   const statePath = choice.kind === 'role' ? `${HANDOFF_DIR}${choice.name}.md` : null;
   return { roleNote: roleText(project, choice, 'mcp'), statePath };

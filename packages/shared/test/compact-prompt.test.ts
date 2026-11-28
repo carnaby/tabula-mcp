@@ -20,6 +20,7 @@ describe('compact prompt', () => {
     expect(DEFAULT_COMPACT_PROMPT).toContain('Propose a plan and change nothing yet.');
     expect(DEFAULT_COMPACT_PROMPT).toContain('archived: true');
     expect(DEFAULT_COMPACT_PROMPT).toContain('Delete nothing.');
+    expect(DEFAULT_COMPACT_PROMPT).toContain('Leave playbooks (thoughts with a slug, which find_thoughts shows) as they are: never merge, split or archive one');
     expect(DEFAULT_COMPACT_PROMPT).toContain('they are not duplicates, you archive them next');
   });
 });

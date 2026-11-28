@@ -13,15 +13,17 @@ describe('claudeMdSection', () => {
     expect(s).toContain('`include_state: false`');
     expect(s).toContain('`tabula push`');
     expect(s).toMatch(/Without the `tabula` command.*`read_file`.*`write_file`/s);
-    expect(s.split('\n').length).toBeLessThanOrEqual(19);
+    expect(s.trimEnd().split('\n').length).toBeLessThanOrEqual(14);
   });
 
-  it('imports the handoff and falls back to recall when the import is empty', () => {
+  it('takes the role and its two files from Tabula at session start, without a handoff import', () => {
     const s = claudeMdSection('acme');
-    expect(s).toMatch(/^## Handoff state/);
-    expect(s).toContain('\n@docs/handoff/acme-agent.md\n');
-    expect(s).toMatch(/import above is empty.*`recall` for `acme` with `include_state: true`/s);
-    expect(s).toContain('`docs/agents/acme-agent.md`');
+    expect(s.startsWith('## Handoff state (read at session start)\n')).toBe(true);
+    expect(s).not.toContain('@docs/handoff');
+    expect(s).toContain('`docs/agents/<role>.md`');
+    expect(s).toContain('`docs/handoff/<role>.md`');
+    expect(s).toMatch(/SessionStart hook names them, or `recall` for `acme` does when there is no hook/);
+    expect(s).toContain('With no file in docs/agents/ the role is `acme-agent`.');
   });
 
   it('suggests a .tabula.json that parses', () => {

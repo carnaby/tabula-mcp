@@ -34,6 +34,9 @@ const HOOK = `{
   "hooks": {
     "SessionStart": [
       { "hooks": [{ "type": "command", "command": "node ~/.tabula/tabula.mjs pull --hook", "timeout": 10 }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "node ~/.tabula/tabula.mjs prompt --hook", "timeout": 5 }] }
     ]
   }
 }`;
@@ -113,9 +116,9 @@ export function SetupPanel({ project }: { project: Project | undefined }) {
       </section>
 
       <section className="t-card t-card--pad t-stack">
-        <h3>Restore files when a session starts</h3>
+        <h3>Restore files and name the role</h3>
         <p className="t-muted">
-          Once per machine, merge this into <code className="t-mono">~/.claude/settings.json</code>. On Windows use the absolute path that <code className="t-mono">tabula install</code> prints, e.g. <code className="t-mono">node "C:/Users/you/.tabula/tabula.mjs" pull --hook</code>.
+          Once per machine, merge this into <code className="t-mono">~/.claude/settings.json</code>. On Windows use the absolute path that <code className="t-mono">tabula install</code> prints, e.g. <code className="t-mono">node "C:/Users/you/.tabula/tabula.mjs" pull --hook</code>. The first hook restores the files and names the role of the session; the second names the role after the user answers the question about which agent to take.
         </p>
         <CodeBlock label="Hook" text={HOOK} />
       </section>

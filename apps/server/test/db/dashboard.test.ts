@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import { refOf } from '@tabula/shared/refs';
 import { describe, expect, it } from 'vitest';
 import {
-  projectFileRevisions, projectFiles, reportAttachments, reportJobs, reports, reportTranscripts, thoughts,
+  projectFileRevisions, projectFiles, projects, reportAttachments, reportJobs, reports, reportTranscripts, thoughts,
 } from '../../src/db/schema.js';
 import { dashboard, LARGE_FILE_BYTES } from '../../src/domain/dashboard.js';
 import { deleteFile, putFile, setStatePaths } from '../../src/domain/files.js';
@@ -227,15 +228,52 @@ describe('dashboard: warnings', () => {
     await seedProject(db, 'alpha');
     await seedProject(db, 'beta');
     const state = Array.from({ length: 600 }, (_, i) => `- Step ${i}: something that happened in this session.`).join('\n');
-    await putFile(db, 'alpha', { path: 'docs/handoff/state.md', content: state, baseSha256: null }, 'cli');
-    await setStatePaths(db, 'alpha', ['docs/handoff/state.md']);
+    await putFile(db, 'alpha', { path: 'docs/handoff/alpha-agent.md', content: state, baseSha256: null }, 'cli');
+    await setStatePaths(db, 'alpha', ['docs/handoff/alpha-agent.md']);
     await putFile(db, 'beta', { path: 'docs/plan.md', content: 'Plan', baseSha256: null }, 'cli');
 
     const d = await dashboard(db);
-    const alpha = (await recallDigests(db, ['alpha'])).get('alpha')!;
+    const alpha = (await recallDigests(db, [{ id: 'alpha', rolesEnabled: true }])).get('alpha')![0]!.digest;
     expect(d.warnings.filter((w) => w.type === 'recall_trimmed')).toEqual([
       { type: 'recall_trimmed', project: 'alpha', steps: ['state-truncated'], tokens: alpha.tokens },
     ]);
+  });
+
+  it('judges the recall of each agent on its own: two agents under budget together over warn about nothing', async () => {
+    await seedProject(db, 'acme');
+    const put = (path: string, content: string) => putFile(db, 'acme', { path, content, baseSha256: null, force: true, isState: path.startsWith('docs/handoff/') }, 'cli');
+    const medium = 'a short line of state\n'.repeat(320);
+    await put('docs/agents/acme-agent.md', '# Agent');
+    await put('docs/agents/ships-3d.md', '# Agent');
+    await put('docs/handoff/acme-agent.md', medium);
+    await put('docs/handoff/ships-3d.md', medium);
+
+    const fits = await dashboard(db);
+    expect(fits.warnings.filter((w) => w.type === 'recall_trimmed')).toEqual([]);
+    const together = await recallDigests(db, [{ id: 'acme', rolesEnabled: false }]);
+    expect(together.get('acme')![0]!.digest.trimmed).toContain('state-truncated');
+    const [first, second] = (await recallDigests(db, [{ id: 'acme', rolesEnabled: true }])).get('acme')!;
+    expect(fits.projects[0]!.recall_tokens).toBe(Math.max(first!.digest.tokens, second!.digest.tokens));
+
+    // One agent over the budget: a warning that names it; the other stays quiet.
+    await put('docs/handoff/ships-3d.md', Array.from({ length: 600 }, (_, i) => `- Step ${i}: something that happened.`).join('\n'));
+    const over = await dashboard(db);
+    const ships = (await recallDigests(db, [{ id: 'acme', rolesEnabled: true }])).get('acme')!.find((e) => e.agent === 'ships-3d')!;
+    expect(over.warnings.filter((w) => w.type === 'recall_trimmed')).toEqual([
+      { type: 'recall_trimmed', project: 'acme', agent: 'ships-3d', steps: ['state-truncated'], tokens: ships.digest.tokens },
+    ]);
+    expect(over.projects[0]!.recall_tokens).toBe(ships.digest.tokens);
+  });
+
+  it('warns without an agent when roles are off', async () => {
+    await seedProject(db, 'acme');
+    await db.update(projects).set({ rolesEnabled: false }).where(eq(projects.id, 'acme'));
+    const big = Array.from({ length: 600 }, (_, i) => `- Step ${i}: something that happened.`).join('\n');
+    await putFile(db, 'acme', { path: 'docs/handoff/state.md', content: big, baseSha256: null }, 'cli');
+    await setStatePaths(db, 'acme', ['docs/handoff/state.md']);
+    const warnings = (await dashboard(db)).warnings.filter((w) => w.type === 'recall_trimmed');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).not.toHaveProperty('agent');
   });
 
   it('warns about a file just over half the file limit, not one at it or just under it, and not a deleted one', async () => {
@@ -311,8 +349,8 @@ describe('dashboard: projects', () => {
     expect(d.projects[0]).toMatchObject({ name: 'alpha', file_count: 2, open_reports: 0 });
     expect(d.projects[1]).toMatchObject({ name: 'beta', file_count: 1, open_reports: 2 });
     expect(d.projects[0]!.last_activity_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-    const digests = await recallDigests(db, ['alpha', 'beta']);
-    expect(d.projects.map((p) => p.recall_tokens)).toEqual([digests.get('alpha')!.tokens, digests.get('beta')!.tokens]);
+    const digests = await recallDigests(db, [{ id: 'alpha', rolesEnabled: true }, { id: 'beta', rolesEnabled: true }]);
+    expect(d.projects.map((p) => p.recall_tokens)).toEqual([digests.get('alpha')![0]!.digest.tokens, digests.get('beta')![0]!.digest.tokens]);
     expect(d.recall_budget).toBe(3000);
   });
 });

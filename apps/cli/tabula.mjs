@@ -13,7 +13,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.0.0';
+export const VERSION = '2.1.0';
 /** 1 MiB, the server's limit for one file. */
 export const MAX_BYTES = 1048576;
 export const DEFAULT_STATE = ['docs/handoff/*.md', '**/docs/handoff/*.md'];
@@ -1086,8 +1086,84 @@ async function oauthLogin(url, flags) {
 const HOOK_DEADLINE_MS = Math.min(3500, Number(process.env.TABULA_HOOK_DEADLINE_MS) || 3500);
 /** The hook's hard exit comes this long after its deadline. */
 const HOOK_EXIT_GRACE_MS = 900;
+/** How long a hook waits for the JSON Claude Code writes to its stdin (it need not close it). */
+const HOOK_STDIN_MS = 500;
+/** `pull` stops this long before the deadline of a hook that still has a session-start call to make. */
+const HOOK_START_RESERVE_MS = 500;
+/** A pending role question not answered within this time is dropped. */
+const PENDING_MAX_AGE_MS = 24 * 3600 * 1000;
+const SESSION_ID = /^[A-Za-z0-9_-]{1,100}$/;
+/** Answers to "no role", as the user types them (normalised: trimmed, lowercase, one trailing . or ! dropped). */
+const NO_ROLE_ANSWERS = new Set(['none', 'žiadna', 'ziadna', 'no role', 'bez role']);
 
-/** SessionStart mode: never fails the session and never holds it up for long. */
+const sessionsDir = () => join(tabulaHome(), 'sessions');
+const sessionFile = (id) => join(sessionsDir(), `${id}.json`);
+
+/** What arrived on stdin within `ms` (at most 1 MiB; '' when it is a terminal, too long or unreadable). Never waits for EOF past `ms`. */
+function readStdin(ms) {
+  return new Promise((resolve) => {
+    const stdin = process.stdin;
+    if (stdin.isTTY || ms <= 0) return resolve('');
+    const chunks = [];
+    let size = 0;
+    let done = false;
+    const finish = (text) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      stdin.destroy();
+      resolve(text);
+    };
+    const timer = setTimeout(() => finish(Buffer.concat(chunks).toString('utf8')), ms);
+    stdin.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 1024 * 1024) return finish('');
+      chunks.push(chunk);
+    });
+    stdin.on('end', () => finish(Buffer.concat(chunks).toString('utf8')));
+    stdin.on('error', () => finish(''));
+  });
+}
+
+/** The JSON object a hook got on stdin; null for anything else. */
+function parseHookInput(text) {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Write a pending role question through a temporary file and a rename, so the prompt hook never reads half of one. */
+function writeSessionFile(id, data) {
+  mkdirSync(sessionsDir(), { recursive: true });
+  const file = sessionFile(id);
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(data)}\n`);
+    renameSync(tmp, file);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+/** Remove pending questions (and temporary files left by a crash) nobody answered within a day. */
+function pruneSessions() {
+  try {
+    for (const name of readdirSync(sessionsDir())) {
+      const file = join(sessionsDir(), name);
+      if (statSync(file).mtimeMs < Date.now() - PENDING_MAX_AGE_MS) rmSync(file, { force: true });
+    }
+  } catch {
+    // no folder yet, or a file another hook just removed
+  }
+}
+
+/**
+ * SessionStart mode: never fails the session and never holds it up for long. Claude Code writes the event as JSON to
+ * stdin; when that is an object, the server decides the session's role and its text is printed after the restore line.
+ */
 async function runHook() {
   const deadline = Date.now() + HOOK_DEADLINE_MS;
   // Last resort if something blocks past the deadline (a slow git, a stuck socket).
@@ -1100,10 +1176,68 @@ async function runHook() {
     if (!conn.url || !conn.oauth) return 0;
     const repo = loadRepo(Math.max(1, deadline - Date.now()));
     if (!repo?.config) return 0;
-    repo.deadline = deadline;
-    await pull(repo, makeApi(conn, deadline), { force: false, hook: true });
+    const input = parseHookInput(await readStdin(Math.min(HOOK_STDIN_MS, deadline - Date.now())));
+    // With a session-start call still to make, pull leaves it some time.
+    const pullDeadline = input ? deadline - HOOK_START_RESERVE_MS : deadline;
+    repo.deadline = pullDeadline;
+    await pull(repo, makeApi(conn, pullDeadline), { force: false, hook: true });
+    if (input && deadline - Date.now() > 100) await announceRole(repo, makeApi(conn, deadline), input);
   } catch (e) {
     process.stderr.write(`tabula: ${String(e?.message ?? e).split('\n')[0]}\n`);
+  }
+  return 0;
+}
+
+/** Print the server's role text for this session and keep what the prompt hook needs when the user is asked. */
+async function announceRole(repo, api, input) {
+  const title = typeof input.session_title === 'string' ? input.session_title.trim().slice(0, 200).toWellFormed() : '';
+  const r = await api('GET', `${projectPath(repo)}/session-start${title ? `?title=${encodeURIComponent(title)}` : ''}`);
+  const data = r.data;
+  if (r.status < 200 || r.status > 299 || !data || typeof data !== 'object') return;
+  if (typeof data.text === 'string' && data.text) out(data.text);
+  const id = typeof input.session_id === 'string' && SESSION_ID.test(input.session_id) ? input.session_id : null;
+  if (!id) return;
+  const kind = data.choice?.kind;
+  if (kind === 'role' || kind === 'off') {
+    rmSync(sessionFile(id), { force: true });
+  } else if (data.texts && typeof data.texts === 'object') {
+    pruneSessions();
+    writeSessionFile(id, { project: repo.config.project, texts: data.texts, noRole: typeof data.noRole === 'string' ? data.noRole : '', at: Date.now() });
+  }
+}
+
+/**
+ * UserPromptSubmit mode: the answer to the role question of this session's start. No network, never fails. The prompt
+ * names an agent (the session is renamed and gets that role's text), or no role; anything else is left alone, and
+ * after the second prompt that is no answer the question is dropped.
+ */
+async function runPromptHook() {
+  setTimeout(() => process.exit(0), HOOK_STDIN_MS + HOOK_EXIT_GRACE_MS).unref();
+  try {
+    pruneSessions();
+    const input = parseHookInput(await readStdin(HOOK_STDIN_MS));
+    if (!input || typeof input.prompt !== 'string' || typeof input.session_id !== 'string' || !SESSION_ID.test(input.session_id)) return 0;
+    const file = sessionFile(input.session_id);
+    if (!existsSync(file)) return 0;
+    const pending = JSON.parse(readFileSync(file, 'utf8'));
+    const answer = input.prompt.trim().toLowerCase().replace(/[.!]$/, '').trim();
+    const texts = pending?.texts && typeof pending.texts === 'object' ? pending.texts : {};
+    let output;
+    if (NO_ROLE_ANSWERS.has(answer) && typeof pending.noRole === 'string') {
+      output = { additionalContext: pending.noRole };
+    } else if (Object.hasOwn(texts, answer) && typeof texts[answer] === 'string') {
+      output = { sessionTitle: answer, additionalContext: texts[answer] };
+    } else {
+      // The first prompt is usually the task, the second the answer; a later prompt is no answer any more.
+      const misses = (Number.isInteger(pending?.misses) ? pending.misses : 0) + 1;
+      if (misses >= 2) rmSync(file, { force: true });
+      else writeSessionFile(input.session_id, { ...pending, misses });
+      return 0;
+    }
+    out(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', ...output } }));
+    rmSync(file, { force: true });
+  } catch {
+    // a damaged file or an unreadable folder: the prompt goes through unchanged
   }
   return 0;
 }
@@ -1132,9 +1266,10 @@ function install() {
       : `  echo 'export PATH="${bin}:$PATH"' >> ~/.profile\n  (zsh does not read ~/.profile: append the same line to ~/.zprofile or ~/.zshrc instead)`,
   );
   out('Then log in: tabula login <url>');
-  out('SessionStart hook for ~/.claude/settings.json (merge it into the hooks you already have):');
-  const hook = { type: 'command', command: `node "${posix}" pull --hook`, timeout: 10 };
-  out(JSON.stringify({ hooks: { SessionStart: [{ hooks: [hook] }] } }, null, 2));
+  out('Hooks for ~/.claude/settings.json (merge them into the hooks you already have):');
+  const start = { type: 'command', command: `node "${posix}" pull --hook`, timeout: 10 };
+  const prompt = { type: 'command', command: `node "${posix}" prompt --hook`, timeout: 5 };
+  out(JSON.stringify({ hooks: { SessionStart: [{ hooks: [start] }], UserPromptSubmit: [{ hooks: [prompt] }] } }, null, 2));
   return 0;
 }
 
@@ -1188,9 +1323,10 @@ Usage:
   tabula status                        show what push and pull would do
   tabula push [--force]                upload new and changed files; never deletes
   tabula pull [--force]                download missing and newer files; never deletes local files
-  tabula pull --hook                   SessionStart mode: quiet, at most 5 s, always exit 0
+  tabula pull --hook                   SessionStart mode: quiet, at most 5 s, always exit 0; names the session's role
+  tabula prompt --hook                 UserPromptSubmit mode: answers the role question; no network, always exit 0
   tabula rm <path>                     delete a file on the server (restorable in the Tabula UI)
-  tabula install                       put tabula on PATH (~/.tabula/bin) and print the SessionStart hook
+  tabula install                       put tabula on PATH (~/.tabula/bin) and print the hooks
   tabula update                        replace this file with the version the server offers
 
 .tabula.json in the repository root: { "project"?: slug, "sync": [globs], "state"?: [globs] }
@@ -1218,6 +1354,7 @@ const FLAGS = {
 export async function main(argv) {
   const { cmd, args, flags } = parseArgs(argv);
   if (cmd === 'pull' && flags.has('--hook')) return runHook();
+  if (cmd === 'prompt' && flags.has('--hook')) return runPromptHook();
   try {
     if (!cmd) {
       out(flags.has('--version') ? VERSION : HELP);

@@ -120,25 +120,47 @@ describe('MCP endpoint', () => {
   });
 
   it('serves the project state in recall on request, and lists and reads files', async () => {
-    await putFile(db, 'demo', { path: 'docs/handoff/state.md', content: 'Next: ship the CLI', baseSha256: null }, 'cli');
-    await setStatePaths(db, 'demo', ['docs/handoff/state.md']);
+    await putFile(db, 'demo', { path: 'docs/handoff/demo-agent.md', content: 'Next: ship the CLI', baseSha256: null }, 'cli');
+    await setStatePaths(db, 'demo', ['docs/handoff/demo-agent.md']);
     const client = await connect('/mcp', bearer);
     const full = textOf(await client.callTool({ name: 'recall', arguments: { project: 'demo' } }));
-    expect(full).toContain('## Project state\n### docs/handoff/state.md');
+    expect(full).toContain('## Project state\n### docs/handoff/demo-agent.md');
     expect(full).toContain('Next: ship the CLI');
+    expect(full).toContain('Tabula: your role in project demo is demo-agent.');
     const lean = textOf(await client.callTool({ name: 'recall', arguments: { project: 'demo', include_state: false } }));
     expect(lean).not.toContain('Next: ship the CLI');
+    expect(lean).toContain('Tabula: the agent of project demo is demo-agent.');
     expect(JSON.parse(textOf(await client.callTool({ name: 'list_files', arguments: { project: 'demo' } })))).toMatchObject([
-      { path: 'docs/handoff/state.md', state: true },
+      { path: 'docs/handoff/demo-agent.md', state: true },
     ]);
-    const read = (await client.callTool({ name: 'read_file', arguments: { project: 'demo', path: 'docs/handoff/state.md' } })).content as Content;
+    const read = (await client.callTool({ name: 'read_file', arguments: { project: 'demo', path: 'docs/handoff/demo-agent.md' } })).content as Content;
     expect(read.map((c) => c.type)).toEqual(['text', 'text']);
-    expect(read[0]!.text).toMatch(/^\[file docs\/handoff\/state\.md · tabula:[0-9a-f]{8} · version 1 · sha256 [0-9a-f]{64} · 18 characters\]$/);
+    expect(read[0]!.text).toMatch(/^\[file docs\/handoff\/demo-agent\.md · tabula:[0-9a-f]{8} · version 1 · sha256 [0-9a-f]{64} · 18 characters\]$/);
     expect(read[1]!.text).toBe('Next: ship the CLI');
     const missing = await client.callTool({ name: 'read_file', arguments: { project: 'demo', path: 'docs/nope.md' } });
     expect(textOf(missing)).toMatch(/^404: file "docs\/nope\.md" does not exist/);
     const hits = JSON.parse(textOf(await client.callTool({ name: 'search', arguments: { query: 'ship', project: 'demo' } })));
-    expect(hits).toMatchObject([{ type: 'file', path: 'docs/handoff/state.md' }]);
+    expect(hits).toMatchObject([{ type: 'file', path: 'docs/handoff/demo-agent.md' }]);
+    await client.close();
+  });
+
+  it('recalls per agent: asks with several, returns one agent state on request, refuses an unknown one', async () => {
+    const put = (path: string, content: string) => putFile(db, 'demo', { path, content, baseSha256: null, isState: path.startsWith('docs/handoff/') }, 'cli');
+    await put('docs/agents/demo-agent.md', '# Agent');
+    await put('docs/agents/ships-3d.md', '# Agent');
+    await put('docs/handoff/demo-agent.md', 'Handoff of demo-agent');
+    await put('docs/handoff/ships-3d.md', 'Handoff of ships-3d');
+    const client = await connect('/mcp', bearer);
+    const ask = textOf(await client.callTool({ name: 'recall', arguments: { project: 'demo' } }));
+    expect(ask).toContain('Tabula: project demo has the agents demo-agent, ships-3d.');
+    expect(ask).not.toContain('Handoff of');
+    const one = textOf(await client.callTool({ name: 'recall', arguments: { project: 'demo', agent: 'Ships-3D' } }));
+    expect(one).toContain('Tabula: your role in project demo is ships-3d.');
+    expect(one).toContain('Handoff of ships-3d');
+    expect(one).not.toContain('Handoff of demo-agent');
+    const unknown = await client.callTool({ name: 'recall', arguments: { project: 'demo', agent: 'nobody' } });
+    expect(unknown.isError).toBe(true);
+    expect(textOf(unknown)).toBe('400: project demo has no agent "nobody"; its agents: demo-agent, ships-3d');
     await client.close();
   });
 

@@ -9,10 +9,11 @@ import { Button, Icon, IconButton, useToast } from '../../ui';
 import { TRIM_LABELS } from '../RecallPanel';
 import { PromptDialog } from './PromptDialog';
 
-const keyOf = (w: DashboardWarning) => (w.type === 'large_file' ? `${w.type}:${w.id}` : `${w.type}:${w.project ?? ''}`);
+const keyOf = (w: DashboardWarning) =>
+  w.type === 'large_file' ? `${w.type}:${w.id}` : `${w.type}:${w.project ?? ''}${w.type === 'recall_trimmed' ? `:${w.agent ?? ''}` : ''}`;
 const toneOf = (w: DashboardWarning) => (w.type === 'recall_trimmed' && w.steps.includes('state-truncated') ? 'danger' : 'warn');
 
-function body(w: DashboardWarning, name: (id: string) => string, copy: { disabled: boolean; run: (project: string) => void }): ReactNode {
+function body(w: DashboardWarning, name: (id: string) => string, copy: { disabled: boolean; run: (project: string, agent?: string) => void }): ReactNode {
   switch (w.type) {
     case 'recordings_waiting':
       return (
@@ -31,9 +32,9 @@ function body(w: DashboardWarning, name: (id: string) => string, copy: { disable
         <>
           <Icon name="eye" />
           <div className="warning__body">
-            <a href={href.project(w.project, 'recall')}>{w.steps.includes('state-truncated') ? 'State is cut off' : 'Recall trimmed'} · {name(w.project)}</a>
+            <a href={href.recall(w.project, w.agent)}>{w.steps.includes('state-truncated') ? 'State is cut off' : 'Recall trimmed'} · {name(w.project)}{w.agent && ` · ${w.agent}`}</a>
             <p>Trimmed to fit the token budget: {w.steps.map((s) => TRIM_LABELS[s] ?? s).join(', ')}.</p>
-            <Button size="sm" icon="copy" disabled={copy.disabled} aria-label={`Copy tidy prompt: ${name(w.project)}`} onClick={() => copy.run(w.project)}>Copy</Button>
+            <Button size="sm" icon="copy" disabled={copy.disabled} aria-label={`Copy tidy prompt: ${name(w.project)}${w.agent ? `, agent ${w.agent}` : ''}`} onClick={() => copy.run(w.project, w.agent)}>Copy</Button>
           </div>
         </>
       );
@@ -60,14 +61,16 @@ export function WarningsBlock({ warnings, projects }: { warnings: DashboardWarni
   if (!warnings.length) return null;
   const name = (id: string) => projects?.find((p) => p.id === id)?.name || id;
   const sample = warnings.find((w) => w.type === 'recall_trimmed')?.project ?? 'demo';
-  const copy = async (project: string) => {
+  const copy = async (project: string, agent?: string) => {
     if (text === undefined) return;
-    const filled = fillTidyPrompt(text, project);
+    const base = fillTidyPrompt(text, project);
+    const filled = agent ? `${base}
+Agent: ${agent} — call recall with agent: "${agent}"; tidy only docs/handoff/${agent}.md.` : base;
     if (await copyText(filled)) notify('Copied');
     // The text is long: point to the gear's dialog, where it can be selected and copied by hand.
     else notify('Copy failed — open the gear next to Warnings and copy the text from there.', { tone: 'danger' });
   };
-  const actions = { disabled: text === undefined, run: (project: string) => void copy(project) };
+  const actions = { disabled: text === undefined, run: (project: string, agent?: string) => void copy(project, agent) };
   return (
     <section className="t-card home-block home-block--warnings" aria-labelledby="home-warnings">
       <div className="home-block__head">

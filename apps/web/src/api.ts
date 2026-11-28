@@ -1,5 +1,5 @@
 import type {
-  FileRevision, FileRevisionContent, Memory, MemoryKind, MemorySort, Page, Project, RecallPreview, RefTarget, SearchHit, Source, Thought,
+  FileRevision, FileRevisionContent, Memory, MemoryKind, MemorySort, Page, Project, AgentList, RecallPreview, RefTarget, SearchHit, Source, Thought,
   ProjectFile, ProjectFileContent, ThoughtRevision, ThoughtSort,
   ActivityPage, ActivityType, Attachment, Dashboard, DocumentState, DocumentTextView, TranscriptState, WorkerStatus, ReportDetail, Report, ReportSort, ReportStatus, ReportSummary,
   MessageCounts, MessageDetail, MessagePatch, MessageStatusFilter, MessageSummary, MessageToken, MessageType, SecurityOverview,
@@ -81,7 +81,7 @@ export const api = {
     request<FileRevisionContent>('GET', `/projects/${encodeURIComponent(project)}/files/revisions/content${qs({ path, version })}`, undefined, signal),
   projects: (signal?: S) => request<Project[]>('GET', '/projects', undefined, signal),
   createProject: (p: { id: string; name: string; description?: string }) => request<Project>('POST', '/projects', p),
-  updateProject: (id: string, p: { name?: string; description?: string }) => request<Project>('PATCH', `/projects/${encodeURIComponent(id)}`, p),
+  updateProject: (id: string, p: { name?: string; description?: string; rolesEnabled?: boolean }) => request<Project>('PATCH', `/projects/${encodeURIComponent(id)}`, p),
   snippet: (id: string, signal?: S) => request<{ text: string; tabulaJson: string }>('GET', `/projects/${encodeURIComponent(id)}/snippet`, undefined, signal),
 
   memories: (f: { project?: string; kind?: MemoryKind | ''; status?: string; source?: Source | ''; q?: string } & Paging<MemorySort>, signal?: S) =>
@@ -142,7 +142,10 @@ export const api = {
   messageTokens: (signal?: S) => request<MessageToken[]>('GET', '/message-tokens', undefined, signal),
   createMessageToken: (project: string, name: string) => request<{ token: MessageToken; value: string }>('POST', '/message-tokens', { project, name }),
   revokeMessageToken: (id: string) => request<MessageToken>('DELETE', `/message-tokens/${id}`),
-  recall: (project: string, signal?: S) => request<RecallPreview>('GET', `/recall/${encodeURIComponent(project)}`, undefined, signal),
+  recall: (project: string, signal?: S, agent?: string) =>
+    request<RecallPreview>('GET', `/recall/${encodeURIComponent(project)}${qs({ agent })}`, undefined, signal),
+  agents: (project: string, signal?: S) => request<AgentList>('GET', `/projects/${encodeURIComponent(project)}/agents`, undefined, signal),
+  addAgent: (project: string, name: string) => request<{ path: string }>('POST', `/projects/${encodeURIComponent(project)}/agents`, { name }),
   dashboard: (tz: string, signal?: S) => request<Dashboard>('GET', `/dashboard${qs({ tz })}`, undefined, signal),
   activity: (f: { before?: string; after?: string; type?: ActivityType; tz?: string }, signal?: S) =>
     request<ActivityPage>('GET', `/activity${qs(f)}`, undefined, signal),

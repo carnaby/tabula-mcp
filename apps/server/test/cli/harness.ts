@@ -50,7 +50,7 @@ export function runCli(
 }
 
 /** The CLI running in the background, for commands that wait for something (tabula login waits for the browser). */
-export function spawnCli(args: string[], opts: { cwd: string; env?: Record<string, string | undefined> }) {
+export function spawnCli(args: string[], opts: { cwd: string; env?: Record<string, string | undefined>; keepStdin?: boolean }) {
   const env: Record<string, string | undefined> = { ...process.env, ...opts.env };
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
   const started = Date.now();
@@ -84,7 +84,7 @@ export function spawnCli(args: string[], opts: { cwd: string; env?: Record<strin
       resolve({ code: code ?? -1, stdout, stderr, ms: Date.now() - started });
     });
   });
-  child.stdin.end();
+  if (!opts.keepStdin) child.stdin.end(); // keepStdin: a stdin that never closes, as a hook runner might leave it
   return {
     done,
     waitFor: (re: RegExp) => new Promise<RegExpExecArray>((resolve, reject) => {

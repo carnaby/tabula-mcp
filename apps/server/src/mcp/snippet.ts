@@ -1,14 +1,7 @@
-/** Single source of the CLAUDE.md sections (handoff import + Tabula protocol); templates/claude-md-snippet.md must stay identical (see test). */
+/** Single source of the CLAUDE.md sections (agent role + Tabula protocol); templates/claude-md-snippet.md must stay identical (see test). */
 export function claudeMdSection(slug: string): string {
   return `## Handoff state (read at session start)
-- Handoff state (gitignored, kept in Tabula): \`docs/handoff/${slug}-agent.md\`
-- Agent knowledge (kept in Tabula unless committed): \`docs/agents/${slug}-agent.md\`
-
-The last session's handoff is imported below. Read it before answering anything, continue where it says to pick up, and check its verified state against reality before relying on it.
-
-@docs/handoff/${slug}-agent.md
-
-If the import above is empty (Claude Code on the web, a fresh clone), the file is not on disk: before anything else call \`recall\` for \`${slug}\` with \`include_state: true\`, which returns it.
+Your role and its two files (\`docs/agents/<role>.md\`, \`docs/handoff/<role>.md\`) come from Tabula at session start: the SessionStart hook names them, or \`recall\` for \`${slug}\` does when there is no hook (claude.ai, Claude Code on the web). With no file in docs/agents/ the role is \`${slug}-agent\`.
 
 ## Memory (Tabula)
 Tabula keeps this project's files that are not in git (handoff state, private specs and plans) and the global rules that apply to every project. This project's Tabula project is \`${slug}\`; \`.tabula.json\` says which untracked files are synced.

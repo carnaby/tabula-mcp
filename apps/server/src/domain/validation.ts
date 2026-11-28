@@ -85,7 +85,8 @@ export function normalizeModel(raw: unknown): string {
   return MODEL.test(v) ? v : 'unknown';
 }
 
-const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** The slug rule of projects (and of agent names). */
+export const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /** The list filter and the open-report counts use this word for reports without a project. */
 export const NO_PROJECT = 'none';

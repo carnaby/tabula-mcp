@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { type AddressInfo, createServer, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cliConfig, seedProject, useTestDb, useTestTokens } from '../helpers.js';
-import { CLI, git, makeRepo, readText, runCli, startProxy, tempDir, useServer } from './harness.js';
+import { noRoleText, roleText } from '../../src/domain/agents.js';
+import { updateProject } from '../../src/domain/projects.js';
+import { CLI, git, makeRepo, readText, runCli, spawnCli, startProxy, tempDir, useServer } from './harness.js';
 
 const db = useTestDb();
 useTestTokens(db);
@@ -126,6 +128,228 @@ describe('tabula pull --hook', { timeout: 60_000 }, () => {
   });
 });
 
+const startInput = (extra: object = {}) => JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1', ...extra });
+const promptInput = (prompt: unknown, extra: object = {}) =>
+  JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt, ...extra });
+const sessionFile = (id = 's1') => join(home, 'sessions', `${id}.json`);
+const roleOf = (name: string, others: string[] = []) => roleText('demo', { kind: 'role', name, others }, 'disk');
+
+/** A repository whose project already has these agents on the server (their files pushed). */
+async function repoWithAgents(...agents: string[]): Promise<string> {
+  const files: Record<string, string> = {};
+  for (const a of agents) files[`docs/agents/${a}.md`] = `# Agent: ${a}\n`;
+  const dir = makeRepo(tempDir('tabula-r-'), cfg, files);
+  const pushed = await runCli(['push'], { cwd: dir, env: env() });
+  expect(pushed.code, pushed.stderr).toBe(0);
+  return dir;
+}
+
+describe('tabula pull --hook names the role', { timeout: 60_000 }, () => {
+  it('prints the role text after the restore line when the session title names an agent', async () => {
+    const a = await repoWithAgents('ships-3d');
+    const b = join(tempDir('tabula-rb-'), 'b');
+    git(dirname(b), 'clone', '-q', a, b);
+    const r = await runCli(['pull', '--hook'], { cwd: b, env: env(), input: startInput({ session_title: 'ships-3d' }) });
+    expect(r.code, r.stderr).toBe(0);
+    const lines = r.stdout.trim().split('\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^tabula: restored 1 file from Tabula project demo$/);
+    expect(lines[1]).toBe(roleOf('ships-3d'));
+    expect(existsSync(sessionFile())).toBe(false);
+  });
+
+  it('prints the ask text for several agents and keeps the answers for the prompt hook', async () => {
+    const a = await repoWithAgents('ships-3d', 'acme-agent');
+    const r = await runCli(['pull', '--hook'], { cwd: a, env: env(), input: startInput() });
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout.trim()).toBe(roleText('demo', { kind: 'ask', agents: ['acme-agent', 'ships-3d'] }, 'disk'));
+    const saved = JSON.parse(readFileSync(sessionFile(), 'utf8'));
+    expect(saved).toMatchObject({
+      project: 'demo',
+      texts: { 'acme-agent': roleOf('acme-agent', ['ships-3d']), 'ships-3d': roleOf('ships-3d', ['acme-agent']) },
+      noRole: noRoleText(),
+    });
+    expect(typeof saved.at).toBe('number');
+    expect(readdirSync(join(home, 'sessions'))).toEqual(['s1.json']);
+  });
+
+  it('keeps no answers for an unsafe session id', async () => {
+    const a = await repoWithAgents('ships-3d', 'acme-agent');
+    const r = await runCli(['pull', '--hook'], { cwd: a, env: env(), input: startInput({ session_id: '../evil' }) });
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Tabula: project demo has the agents');
+    expect(existsSync(join(home, 'sessions'))).toBe(false);
+    expect(existsSync(join(home, 'evil.json'))).toBe(false);
+  });
+
+  it('sends the trimmed session title and offers a new agent for an unknown one', async () => {
+    const a = await repoWithAgents('ships-3d', 'acme-agent');
+    const r = await runCli(['pull', '--hook'], { cwd: a, env: env(), input: startInput({ session_title: '  Docs  ' }) });
+    expect(r.stdout.trim()).toBe(
+      roleText('demo', { kind: 'unknown', title: 'Docs', name: 'docs', agents: ['acme-agent', 'ships-3d'] }, 'disk'),
+    );
+    expect(Object.keys(JSON.parse(readFileSync(sessionFile(), 'utf8')).texts).sort()).toEqual(['acme-agent', 'docs', 'ships-3d']);
+  });
+
+  it('prints nothing extra with roles off, and drops an old pending file when the role is settled', async () => {
+    const a = await repoWithAgents('ships-3d', 'acme-agent');
+    mkdirSync(join(home, 'sessions'), { recursive: true });
+    writeFileSync(sessionFile(), '{}');
+    await updateProject(db, 'demo', { rolesEnabled: false });
+    expect(await runCli(['pull', '--hook'], { cwd: a, env: env(), input: startInput() })).toMatchObject({ code: 0, stdout: '', stderr: '' });
+    expect(existsSync(sessionFile())).toBe(false);
+    await updateProject(db, 'demo', { rolesEnabled: true });
+    writeFileSync(sessionFile(), '{}');
+    const r = await runCli(['pull', '--hook'], { cwd: a, env: env(), input: startInput({ session_title: 'ships-3d' }) });
+    expect(r.stdout.trim()).toBe(roleOf('ships-3d', ['acme-agent']));
+    expect(existsSync(sessionFile())).toBe(false);
+  });
+
+  it('does not ask the server about roles when stdin is empty or not a JSON object', async () => {
+    const a = await repoWithAgents('ships-3d');
+    const urls: string[] = [];
+    const proxy = await startProxy(server.url, (url) => {
+      urls.push(url);
+      return 0;
+    });
+    try {
+      for (const input of ['', 'not json', '[1]', '"s"', 'null']) {
+        const r = await runCli(['pull', '--hook'], { cwd: a, env: env(proxy.url), input });
+        expect(r, input).toMatchObject({ code: 0, stdout: '', stderr: '' });
+      }
+      expect(urls.length).toBeGreaterThan(0);
+      expect(urls.filter((u) => u.includes('session-start'))).toEqual([]);
+    } finally {
+      proxy.close();
+    }
+  });
+
+  it('exits 0 within 5 s when stdin never closes', async () => {
+    const a = await repoWithAgents('ships-3d');
+    const run = spawnCli(['pull', '--hook'], { cwd: a, env: { ...env(), TABULA_HOOK_DEADLINE_MS: '2500' }, keepStdin: true });
+    try {
+      const r = await run.done;
+      expect(r.code).toBe(0);
+      expect(r.ms).toBeLessThan(5000);
+      expect(r.stdout).toBe('');
+    } finally {
+      run.kill();
+    }
+  });
+
+  it('exits 0 without role text when the server is unreachable, and when session-start fails', async () => {
+    const a = await repoWithAgents('ships-3d');
+    const gone = await runCli(['pull', '--hook'], { cwd: a, env: env(`http://127.0.0.1:${await closedPort()}`), input: startInput() });
+    expect(gone.code).toBe(0);
+    expect(gone.stdout).not.toContain('Tabula:');
+    expect(gone.stderr.trim().split('\n').length).toBeLessThanOrEqual(1);
+    const proxy = await startProxy(server.url, (url) => (url.includes('session-start') ? { status: 500 } : 0));
+    try {
+      const r = await runCli(['pull', '--hook'], { cwd: a, env: env(proxy.url), input: startInput({ session_title: 'ships-3d' }) });
+      expect(r.code).toBe(0);
+      expect(r.stdout).not.toContain('Tabula:');
+      expect(r.stderr.trim().split('\n').length).toBeLessThanOrEqual(1);
+    } finally {
+      proxy.close();
+    }
+  });
+});
+
+describe('tabula prompt --hook', { timeout: 60_000 }, () => {
+  const pending = () => {
+    mkdirSync(join(home, 'sessions'), { recursive: true });
+    writeFileSync(sessionFile(), JSON.stringify({
+      project: 'demo', texts: { 'ships-3d': 'ROLE ships-3d', docs: 'ROLE docs' }, noRole: 'NO ROLE', at: Date.now(),
+    }));
+  };
+  const answer = (o: object) => `${JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', ...o } })}\n`;
+  const run = (prompt: string, input = promptInput(prompt)) =>
+    runCli(['prompt', '--hook'], { cwd: tempDir('tabula-p-'), env: env(), input });
+
+  it('renames the session to the agent the user names and adds its role text', async () => {
+    pending();
+    const r = await run(' Ships-3D. ');
+    expect(r).toMatchObject({ code: 0, stderr: '' });
+    expect(r.stdout).toBe(answer({ sessionTitle: 'ships-3d', additionalContext: 'ROLE ships-3d' }));
+    expect(existsSync(sessionFile())).toBe(false);
+  });
+
+  it.each(['none', 'None!', 'žiadna', 'Ziadna.', 'no role', 'bez role'])('"%s" means no role: the no-role text, no new title', async (prompt) => {
+    pending();
+    const r = await run(prompt);
+    expect(r).toMatchObject({ code: 0, stderr: '' });
+    expect(r.stdout).toBe(answer({ additionalContext: 'NO ROLE' }));
+    expect(existsSync(sessionFile())).toBe(false);
+  });
+
+  it('says nothing and keeps the file for another session, an unsafe session id and input that is no prompt', async () => {
+    pending();
+    expect(await run('docs', promptInput('docs', { session_id: 'other' }))).toMatchObject({ code: 0, stdout: '', stderr: '' });
+    expect(await run('docs', promptInput('docs', { session_id: '../s1' }))).toMatchObject({ code: 0, stdout: '' });
+    expect(await run('docs', 'not json')).toMatchObject({ code: 0, stdout: '' });
+    expect(await run('docs', promptInput(5))).toMatchObject({ code: 0, stdout: '' });
+    expect(JSON.parse(readFileSync(sessionFile(), 'utf8')).misses).toBeUndefined();
+  });
+
+  it('says nothing for any other prompt and keeps the question for one more prompt', async () => {
+    for (const p of ['fix the bug', 'ships-3d please', 'none of them', 'ships-3d..', '']) {
+      pending();
+      expect(await run(p), p).toMatchObject({ code: 0, stdout: '', stderr: '' });
+      expect(JSON.parse(readFileSync(sessionFile(), 'utf8')).misses, p).toBe(1);
+    }
+  });
+
+  it('answers on the second prompt, but drops the question after two prompts that are no answer', async () => {
+    pending();
+    expect(await run('fix the bug')).toMatchObject({ code: 0, stdout: '' });
+    const r = await run('ships-3d');
+    expect(r.stdout).toBe(answer({ sessionTitle: 'ships-3d', additionalContext: 'ROLE ships-3d' }));
+    expect(existsSync(sessionFile())).toBe(false);
+
+    pending();
+    expect(await run('fix the bug')).toMatchObject({ code: 0, stdout: '' });
+    expect(await run('and another thing')).toMatchObject({ code: 0, stdout: '' });
+    expect(existsSync(sessionFile())).toBe(false);
+    expect(await run('none')).toMatchObject({ code: 0, stdout: '', stderr: '' });
+  });
+
+  it('says nothing without a pending file, with a damaged one, and for names of Object.prototype', async () => {
+    expect(await run('docs')).toMatchObject({ code: 0, stdout: '', stderr: '' });
+    mkdirSync(join(home, 'sessions'), { recursive: true });
+    writeFileSync(sessionFile(), '{ broken');
+    expect(await run('docs')).toMatchObject({ code: 0, stdout: '' });
+    pending();
+    expect(await run('constructor')).toMatchObject({ code: 0, stdout: '' });
+    expect(await run('__proto__')).toMatchObject({ code: 0, stdout: '' });
+  });
+
+  it('deletes pending files older than 24 hours on every run', async () => {
+    pending();
+    const old = new Date(Date.now() - 25 * 3600_000);
+    writeFileSync(sessionFile('stale'), '{}');
+    utimesSync(sessionFile('stale'), old, old);
+    expect(await run('hello')).toMatchObject({ code: 0, stdout: '' });
+    expect(existsSync(sessionFile('stale'))).toBe(false);
+    expect(existsSync(sessionFile())).toBe(true);
+  });
+
+  it('makes no network call', async () => {
+    pending();
+    const urls: string[] = [];
+    const proxy = await startProxy(server.url, (url) => {
+      urls.push(url);
+      return 0;
+    });
+    try {
+      const r = await runCli(['prompt', '--hook'], { cwd: tempDir('tabula-p-'), env: env(proxy.url), input: promptInput('docs') });
+      expect(r.stdout).toBe(answer({ sessionTitle: 'docs', additionalContext: 'ROLE docs' }));
+      expect(urls).toEqual([]);
+    } finally {
+      proxy.close();
+    }
+  });
+});
+
 describe('tabula install, update and the version check', { timeout: 60_000 }, () => {
   it('install copies the CLI into TABULA_HOME, writes the shims and prints the hook for this machine', async () => {
     const r = await runCli(['install'], { cwd: tempDir('tabula-i-'), env: { TABULA_HOME: home } });
@@ -137,6 +361,10 @@ describe('tabula install, update and the version check', { timeout: 60_000 }, ()
     expect(hook.hooks.SessionStart[0].hooks[0]).toMatchObject({
       type: 'command', command: expect.stringMatching(/^node ".*\/tabula\.mjs" pull --hook$/), timeout: 10,
     });
+    expect(hook.hooks.UserPromptSubmit[0].hooks[0]).toEqual({
+      type: 'command', command: expect.stringMatching(/^node ".*\/tabula\.mjs" prompt --hook$/), timeout: 5,
+    });
+    expect(Object.keys(hook.hooks)).toEqual(['SessionStart', 'UserPromptSubmit']);
   });
 
   it('warns when the server offers another version, and update replaces the file with the served one', async () => {

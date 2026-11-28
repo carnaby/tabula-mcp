@@ -71,6 +71,11 @@ describe('REST API', () => {
     expect(preview.text).toContain('# Tabula · demo · ');
     expect(preview.tokens).toBeGreaterThan(0);
     expect((await call('GET', '/api/recall/demo?state=0')).statusCode).toBe(200);
+    expect(preview.text).toContain('Tabula: your role in project demo is demo-agent.');
+    expect((await call('GET', '/api/recall/demo?agent=demo-agent')).statusCode).toBe(200);
+    const unknown = await call('GET', '/api/recall/demo?agent=nobody');
+    expect(unknown.statusCode).toBe(400);
+    expect(unknown.json().message).toBe('project demo has no agent "nobody"; its agents: demo-agent');
 
     expect((await call('GET', '/api/recall/nope')).statusCode).toBe(404);
   });

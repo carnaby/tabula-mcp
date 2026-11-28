@@ -47,7 +47,7 @@ export type WaitingItem = {
 };
 
 export type DashboardWarning =
-  | { type: 'recall_trimmed'; project: string; steps: TrimStep[]; tokens: number }
+  | { type: 'recall_trimmed'; project: string; agent?: string; steps: TrimStep[]; tokens: number }
   | { type: 'large_file'; project: string; id: string; ref: string; path: string; size: number; limit: number }
   /** Recordings and documents that wait for Fornax more than a day (the type name is kept for compatibility). */
   | { type: 'recordings_waiting'; project: null; count: number; oldest: string };
@@ -134,7 +134,7 @@ export async function dashboard(db: Db, now = new Date(), { transcriptionEnabled
       .where(and(eq(messages.status, 'waiting'), eq(messages.waitingOn, 'author'))),
   ]);
   const projects = projectList.filter((p) => p.id !== 'global');
-  const digests = await recallDigests(db, projects.map((p) => p.id), now);
+  const digests = await recallDigests(db, projects.map((p) => ({ id: p.id, rolesEnabled: p.roles_enabled })), now);
 
   type Recording = (typeof recordings)[number];
   const stateOf = (a: Recording): WaitingTranscript | null =>
@@ -201,8 +201,14 @@ export async function dashboard(db: Db, now = new Date(), { transcriptionEnabled
     warnings.push({ type: 'recordings_waiting', project: null, count: stuck.length, oldest: new Date(oldest).toISOString() });
   }
   for (const p of projects) {
-    const d = digests.get(p.id);
-    if (d?.trimmed.length) warnings.push({ type: 'recall_trimmed', project: p.id, steps: d.trimmed, tokens: d.tokens });
+    const entries = digests.get(p.id) ?? [];
+    for (const { agent, digest: d } of entries) {
+      if (!d.trimmed.length) continue;
+      // The agent is named only where the project has several.
+      warnings.push({
+        type: 'recall_trimmed', project: p.id, ...(agent !== null && entries.length > 1 && { agent }), steps: d.trimmed, tokens: d.tokens,
+      });
+    }
   }
   for (const f of large) {
     warnings.push({ type: 'large_file', project: f.projectId, id: f.id, ref: refOf(f.id), path: f.path, size: f.size, limit: FILE_LIMITS.contentBytes });
@@ -213,7 +219,7 @@ export async function dashboard(db: Db, now = new Date(), { transcriptionEnabled
     warnings,
     projects: projects.map((p) => ({
       id: p.id, name: p.name, last_activity_at: p.last_activity_at, file_count: p.file_count, open_reports: openCounts[p.id] ?? 0,
-      recall_tokens: digests.get(p.id)?.tokens ?? 0,
+      recall_tokens: Math.max(0, ...(digests.get(p.id) ?? []).map((e) => e.digest.tokens)),
       activity: activity.get(p.id) ?? Array(BAR_DAYS).fill(0),
     })),
     recall_budget: DIGEST_BUDGET,

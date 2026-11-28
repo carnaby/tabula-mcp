@@ -20,6 +20,7 @@ import { claudeMdSection, TABULA_JSON } from '../mcp/snippet.js';
 import { recall } from '../domain/recall.js';
 import { DIGEST_BUDGET } from '../domain/tokens.js';
 import { MEMORY_KINDS } from '../domain/validation.js';
+import { agentRoutes } from './agents-api.js';
 import { fileRoutes } from './files-api.js';
 import { reportRoutes } from './reports-api.js';
 import { homeRoutes } from './home-api.js';
@@ -45,6 +46,7 @@ export const apiRoutes: FastifyPluginAsync<{ db: Db; config: Config; store: Medi
   app.addHook('preHandler', apiAuth(authCtx));
   // Child plugin: inherits the authentication preHandler above.
   await app.register(fileRoutes, { db });
+  await app.register(agentRoutes, { db });
   await app.register(reportRoutes, { db, config, store, mediaKey });
   await app.register(homeRoutes, { db, config });
   await app.register(messageRoutes, { db });
@@ -56,9 +58,13 @@ export const apiRoutes: FastifyPluginAsync<{ db: Db; config: Config; store: Medi
     const body = parse(z.object({ id: z.string(), name: z.string(), description: z.string().optional() }), req.body);
     return reply.code(201).send(await createProject(db, body));
   });
-  app.patch('/projects/:id', async (req) => {
+  app.patch('/projects/:id', async (req, reply) => {
     const { id } = parse(z.object({ id: z.string() }), req.params);
-    return updateProject(db, id, parse(z.object({ name: z.string().optional(), description: z.string().optional() }), req.body));
+    const patch = parse(z.object({ name: z.string().optional(), description: z.string().optional(), rolesEnabled: z.boolean().optional() }), req.body);
+    if (patch.rolesEnabled !== undefined && req.principal?.kind !== 'session') {
+      return reply.code(403).send({ error: 'forbidden', message: 'only the web UI can switch roles' });
+    }
+    return updateProject(db, id, patch);
   });
   app.get('/projects/:id/snippet', async (req) => {
     const { id } = parse(z.object({ id: z.string() }), req.params);
@@ -186,8 +192,8 @@ export const apiRoutes: FastifyPluginAsync<{ db: Db; config: Config; store: Medi
   // Recall preview
   app.get('/recall/:project', async (req) => {
     const { project } = parse(z.object({ project: z.string() }), req.params);
-    const { state } = parse(z.object({ state: z.enum(['0', '1']).optional() }), req.query);
-    const d = await recall(db, project, { includeState: state !== '0' });
+    const { state, agent } = parse(z.object({ state: z.enum(['0', '1']).optional(), agent: z.string().optional() }), req.query);
+    const d = await recall(db, project, { includeState: state !== '0', ...(agent !== undefined && { agent }) });
     return { ...d, budget: DIGEST_BUDGET };
   });
 };

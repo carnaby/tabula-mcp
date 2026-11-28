@@ -220,8 +220,8 @@ async function requireAgentWritable(db: Db, id: string): Promise<Memory> {
 
 export const agentListProjects = (ctx: AgentContext): Promise<ProjectSummary[]> => listProjects(ctx.db);
 
-export async function agentRecall(ctx: AgentContext, project: string, includeState = true): Promise<string> {
-  return (await recall(ctx.db, project, { includeState })).text;
+export async function agentRecall(ctx: AgentContext, project: string, includeState = true, agent?: string): Promise<string> {
+  return (await recall(ctx.db, project, { includeState, ...(agent !== undefined && { agent }) })).text;
 }
 
 export const agentSearch = async (ctx: AgentContext, p: SearchParams): Promise<Array<SearchHit & { ref: string }>> =>

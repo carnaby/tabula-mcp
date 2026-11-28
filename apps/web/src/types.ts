@@ -9,7 +9,11 @@ export const KIND_INFO: Record<MemoryKind, { label: string; hint: string }> = {
 
 export type Source = 'agent' | 'human';
 
-export type Project = { id: string; name: string; description: string; memory_count: number; file_count: number; last_activity_at: string };
+export type Project = { id: string; name: string; description: string; memory_count: number; file_count: number; last_activity_at: string; roles_enabled: boolean };
+
+/** An agent role of a project (`GET /projects/:id/agents`). */
+export type AgentInfo = { name: string; knowledge: boolean; stateUpdatedAt: string | null; isDefault: boolean };
+export type AgentList = { rolesEnabled: boolean; agents: AgentInfo[] };
 
 export type Page<T> = { items: T[]; total: number; page: number; pageSize: number };
 
@@ -222,7 +226,7 @@ export type WaitingItem = {
 };
 export type TrimStep = 'files-collapsed' | 'facts-omitted' | 'gotchas-first-sentence' | 'rules-first-sentence' | 'state-truncated';
 export type DashboardWarning =
-  | { type: 'recall_trimmed'; project: string; steps: TrimStep[]; tokens: number }
+  | { type: 'recall_trimmed'; project: string; agent?: string; steps: TrimStep[]; tokens: number }
   | { type: 'large_file'; project: string; id: string; ref: string; path: string; size: number; limit: number }
   | { type: 'recordings_waiting'; project: null; count: number; oldest: string };
 export type DashboardProject = {

@@ -101,7 +101,7 @@ function Page({ route, projects }: { route: Route; projects: Project[] | undefin
     case 'inbox': return <InboxPage projects={projects} />;
     case 'message': return <MessagePage id={route.id} from={route.from} projects={projects} />;
     case 'security': return <SecurityPage />;
-    case 'project': return <ProjectPage project={route.project} tab={route.tab} path={route.path} from={route.from} projects={projects} />;
+    case 'project': return <ProjectPage project={route.project} tab={route.tab} path={route.path} from={route.from} agent={route.agent} projects={projects} />;
     default:
       return (
         <main className="content">

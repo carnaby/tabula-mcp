@@ -16,6 +16,8 @@ export type DigestInput = {
   files: DigestFile[];
   /** Omitted or empty when recall is called with include_state: false. */
   state?: DigestStateFile[];
+  /** The "Tabula:" role line: printed right after the header, counted in the budget, never trimmed. */
+  roleNote?: string;
   budget?: number;
 };
 export type TrimStep =
@@ -126,7 +128,8 @@ export function buildDigest(input: DigestInput): Digest {
   const has = (s: TrimStep) => applied.includes(s);
   const render = () => ({ rules: globalSections(input.memories, ids, has), files: filesSection(input.files, has) });
   let rest = render();
-  const restChars = () => [header, ...rest.rules, ...rest.files].join('\n\n').length + 1;
+  const top = input.roleNote ? [header, input.roleNote] : [header];
+  const restChars = () => [...top, ...rest.rules, ...rest.files].join('\n\n').length + 1;
   const pending = [...REST_TRIM_ORDER];
   const trimRest = () => {
     applied.push(pending.shift()!);
@@ -139,8 +142,9 @@ export function buildDigest(input: DigestInput): Digest {
     : 0;
   const compose = () => {
     const s = state.length ? stateSection(state, maxChars - restChars() - 2) : undefined;
-    const sections = [header, ...rest.rules, ...(s ? [s.text] : []), ...rest.files];
-    if (sections.length === 1) sections.push(EMPTY);
+    const body = [...rest.rules, ...(s ? [s.text] : []), ...rest.files];
+    if (body.length === 0) body.push(EMPTY);
+    const sections = [...top, ...body];
     return { text: `${sections.join('\n\n')}\n`, stateTruncated: s?.truncated ?? false };
   };
   // The global rules and the file list are trimmed first, until they leave the state its reserve.
@@ -155,9 +159,12 @@ export function buildDigest(input: DigestInput): Digest {
   let text = out.text;
   const overBudget = estimateTokens(text) > budget;
   if (overBudget) {
-    const [head, ...more] = text.split('\n\n');
+    // The header block (header and role line) stays first; the warning follows it.
+    const parts = text.split('\n\n');
+    const head = parts.slice(0, top.length);
+    const more = parts.slice(top.length);
     const withWarning = (n: number) =>
-      [head, `(Over budget: ~${n} tokens of ${budget} after all trimming. Shorten the global rules in Tabula.)`, ...more].join('\n\n');
+      [...head, `(Over budget: ~${n} tokens of ${budget} after all trimming. Shorten the global rules in Tabula.)`, ...more].join('\n\n');
     // The count is part of the text it counts: settle on the number that includes the warning itself.
     let n = estimateTokens(text);
     while (estimateTokens(withWarning(n)) !== n) n = estimateTokens(withWarning(n));

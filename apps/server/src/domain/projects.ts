@@ -6,7 +6,7 @@ import { rejectNul, validateProjectSlug } from './validation.js';
 
 export type Project = typeof projects.$inferSelect;
 export type ProjectSummary = {
-  id: string; name: string; description: string; memory_count: number; file_count: number;
+  id: string; name: string; description: string; memory_count: number; file_count: number; roles_enabled: boolean;
   /** The latest change in the project (ISO): created, a file written or deleted, or a report changed or given a file. */
   last_activity_at: string;
 };
@@ -17,7 +17,7 @@ type ProjectRow = Omit<ProjectSummary, 'last_activity_at'> & { last_activity_at:
 export async function listProjects(db: Db): Promise<ProjectSummary[]> {
   // Restoring a soft-deleted file keeps its updated_at and clears deleted_at, so a restore does not count as activity.
   const rows = await db.execute<ProjectRow>(sql`
-    SELECT p.id, p.name, p.description,
+    SELECT p.id, p.name, p.description, p.roles_enabled,
       (SELECT count(*)::int FROM memories m WHERE m.project_id = p.id AND m.status = 'active') AS memory_count,
       (SELECT count(*)::int FROM project_files f WHERE f.project_id = p.id AND f.deleted_at IS NULL) AS file_count,
       GREATEST(
@@ -52,13 +52,14 @@ export async function createProject(db: Db, input: { id: string; name: string; d
   return row;
 }
 
-export async function updateProject(db: Db, id: string, patch: { name?: string; description?: string }): Promise<Project> {
+export async function updateProject(db: Db, id: string, patch: { name?: string; description?: string; rolesEnabled?: boolean }): Promise<Project> {
   await requireProject(db, id);
   const [row] = await db
     .update(projects)
     .set({
       ...(patch.name !== undefined && { name: patch.name.trim() }),
       ...(patch.description !== undefined && { description: patch.description.trim() }),
+      ...(patch.rolesEnabled !== undefined && { rolesEnabled: patch.rolesEnabled }),
     })
     .where(eq(projects.id, id))
     .returning();

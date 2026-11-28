@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
+import { type Dispatch, type MutableRefObject, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { formatSize } from '../../format';
 import type { Attachment, TranscriptState, WorkerStatus } from '../../types';
@@ -25,7 +25,13 @@ const NOTE_MAX = 2000;
 export const attachmentDomId = (id: string) => `att-${id}`;
 
 /** The user's note on a saved frame: saved on blur and on Ctrl/Cmd+Enter, when it changed. */
-function FrameNote({ frame, onSaved }: { frame: Attachment; onSaved: (f: Attachment) => void }) {
+/** What the report page needs to know about the open frame note: whether it has unsaved text, and a way to save it. */
+export type NoteHooks = {
+  onDirty?: (dirty: boolean) => void;
+  flushRef?: MutableRefObject<(() => Promise<void>) | null>;
+};
+
+function FrameNote({ frame, onSaved, onDirty, flushRef }: { frame: Attachment; onSaved: (f: Attachment) => void } & NoteHooks) {
   const notify = useToast();
   const [draft, setDraft] = useState(frame.note ?? '');
   const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -35,6 +41,12 @@ function FrameNote({ frame, onSaved }: { frame: Attachment; onSaved: (f: Attachm
   const savedRef = useRef(frame.note ?? '');
   const inFlight = useRef(false);
   const pending = useRef(false);
+  // Unsaved text counts for the page's leave warning and Ctrl+S (state changes whenever a save ends).
+  const unsaved = draft.trim() !== savedRef.current;
+  useEffect(() => {
+    onDirty?.(unsaved);
+    return () => onDirty?.(false);
+  }, [unsaved, onDirty]);
   useEffect(() => {
     if (state !== 'saved') return;
     const h = window.setTimeout(() => setState('idle'), 2000);
@@ -68,6 +80,9 @@ function FrameNote({ frame, onSaved }: { frame: Attachment; onSaved: (f: Attachm
       await save();
     }
   };
+  // After a failed save the text stays: the next blur, Ctrl+Enter or page Ctrl+S sends it again (no automatic retry).
+  if (flushRef) flushRef.current = save;
+  useEffect(() => () => { if (flushRef) flushRef.current = null; }, [flushRef]);
   return (
     <div className="att__note">
       <div className="att__note-head">
@@ -94,8 +109,9 @@ function FrameNote({ frame, onSaved }: { frame: Attachment; onSaved: (f: Attachm
 }
 
 function VideoCard({
-  a, frames, worker, focus, closed, onFrame, onTranscript, onDelete, onDeleteFrame, onNote,
+  a, frames, worker, focus, closed, onFrame, onTranscript, onDelete, onDeleteFrame, onNote, noteHooks,
 }: {
+  noteHooks?: NoteHooks;
   closed?: boolean;
   a: Attachment;
   frames: Attachment[];
@@ -196,7 +212,7 @@ function VideoCard({
           ))}
         </div>
       )}
-      {selected && <FrameNote key={selected.id} frame={selected} onSaved={onNote} />}
+      {selected && <FrameNote key={selected.id} frame={selected} onSaved={onNote} {...noteHooks} />}
       <Transcript a={a} worker={worker} onSeek={a.url ? onSeek : undefined} onChange={onTranscript} currentMs={t * 1000} playing={playing} />
     </figure>
   );
@@ -230,8 +246,10 @@ function AudioCard({
 }
 
 export function Attachments({
-  attachments, uploads, worker, onChanged, onDismissUpload, focus, closed,
+  attachments, uploads, worker, onChanged, onDismissUpload, focus, closed, noteHooks,
 }: {
+  /** Lets the page count an unsaved frame note and save it with Ctrl+S. */
+  noteHooks?: NoteHooks;
   attachments: Attachment[];
   uploads: Upload[];
   worker: WorkerStatus | undefined;
@@ -297,6 +315,7 @@ export function Attachments({
           onDelete={() => void remove(v)}
           onDeleteFrame={(f) => void remove(f)}
           onNote={(f) => onChanged((list) => list.map((x) => (x.id === f.id ? { ...x, note: f.note } : x)))}
+          noteHooks={noteHooks}
         />
       ))}
       {audios.map((x) => (

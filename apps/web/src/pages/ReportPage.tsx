@@ -5,7 +5,7 @@ import { AuthorMeta, authorInfo, authorOf, ProjectSelect } from '../features/com
 import { closeReportMessage } from '../features/reports/closeReport';
 import { CopyRefButton } from '../features/CopyRefButton';
 import { EditorBar, SaveButton } from '../features/EditorBar';
-import { Attachments } from '../features/reports/Attachments';
+import { Attachments, type NoteHooks } from '../features/reports/Attachments';
 import { canRecordScreen, canRecordVoice, Recorder } from '../features/reports/Recorder';
 import { STATUS_TONE } from '../features/reports/ReportsList';
 import { useUploads } from '../features/reports/uploads';
@@ -131,7 +131,11 @@ function Editor({
   const textDirty = base
     ? draft.title !== base.title || draft.body !== base.body
     : !!(draft.body.trim() || draft.title.trim());
-  const dirty = textDirty || (editTriage && triageDraft !== (base?.triage ?? '')) || up.busy;
+  // An unsaved frame note (the open one in Attachments) counts for the leave warning, the dot and Ctrl+S.
+  const [noteDirty, setNoteDirty] = useState(false);
+  const noteFlush = useRef<(() => Promise<void>) | null>(null);
+  const noteHooks: NoteHooks = { onDirty: setNoteDirty, flushRef: noteFlush };
+  const dirty = textDirty || noteDirty || (editTriage && triageDraft !== (base?.triage ?? '')) || up.busy;
   const guard = useUnsavedGuard(dirty);
 
   /**
@@ -191,7 +195,10 @@ function Editor({
       setSaving(false);
     }
   };
-  useSaveShortcut(() => void save());
+  useSaveShortcut(() => {
+    void save();
+    if (noteDirty) void noteFlush.current?.();
+  });
 
   // An agent may write the triage while the report is open: reload when the tab comes back, unless you are typing.
   useEffect(() => {
@@ -315,7 +322,7 @@ function Editor({
     <main className="content">
       <EditorBar
         back={back}
-        dirty={textDirty}
+        dirty={textDirty || noteDirty}
         meta={
           base ? (
             <AuthorMeta author={authorOf(base.editedBy, base.editedByModel)} iso={base.updatedAt} />
@@ -418,7 +425,7 @@ function Editor({
             hidden
             onChange={(e) => { void addFiles([...(e.target.files ?? [])]); e.target.value = ''; }}
           />
-          <Attachments attachments={attachments} uploads={up.uploads} worker={worker.data} onChanged={setAttachments} onDismissUpload={up.dismiss} focus={focus} closed={closed} />
+          <Attachments attachments={attachments} uploads={up.uploads} worker={worker.data} onChanged={setAttachments} onDismissUpload={up.dismiss} focus={focus} closed={closed} noteHooks={noteHooks} />
         </section>
 
         {base && (

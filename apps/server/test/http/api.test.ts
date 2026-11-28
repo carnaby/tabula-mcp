@@ -125,6 +125,21 @@ describe('REST API', () => {
     expect((await call('GET', `/api/thoughts/${t.id}`)).statusCode).toBe(404);
   });
 
+  it('sets a slug like pinning, refuses a taken or invalid one, filters playbooks and resolves tabula:<slug>', async () => {
+    const a = (await call('POST', '/api/thoughts', { title: 'Vault' })).json();
+    const b = (await call('POST', '/api/thoughts', { title: 'Other' })).json();
+    expect((await call('PATCH', `/api/thoughts/${a.id}`, { slug: 'Vault' })).json()).toMatchObject({ slug: 'vault', version: 1 });
+    const taken = await call('PATCH', `/api/thoughts/${b.id}`, { slug: 'vault' });
+    expect(taken.statusCode).toBe(400);
+    expect(taken.json().message).toBe(`slug "vault" is already used by thought tabula:${a.id.slice(0, 8)} (Vault); choose another slug`);
+    expect((await call('PATCH', `/api/thoughts/${b.id}`, { slug: 'cafe' })).json()).toMatchObject({ error: 'bad_request', message: expect.stringMatching(/^slug "cafe" is invalid/) });
+    expect((await call('GET', '/api/thoughts?playbooks=true')).json()).toMatchObject({ total: 1, items: [{ id: a.id, slug: 'vault' }] });
+    expect((await call('GET', '/api/thoughts?playbooks=false')).json()).toMatchObject({ total: 2 });
+    expect((await call('GET', '/api/resolve/tabula%3Avault')).json()).toMatchObject({ type: 'thought', id: a.id });
+    expect((await call('GET', '/api/resolve/tabula%3Ano-such')).statusCode).toBe(404);
+    expect((await call('PATCH', `/api/thoughts/${a.id}`, { slug: '' })).json()).toMatchObject({ slug: null, version: 1 });
+  });
+
   it('searches memories, notes and thoughts at once and serves the CLAUDE.md snippet', async () => {
     await call('POST', '/api/projects', { id: 'demo', name: 'Demo' });
     await call('POST', '/api/memories', { projectId: 'demo', kind: 'fact', title: 'Suno download cap', body: 'b' });

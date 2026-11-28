@@ -80,6 +80,7 @@ describe('refusals', () => {
     expect(global.statusCode).toBe(400);
     expect(global.json()).toEqual({ error: 'validation_failed', message: expect.any(String), issues: [{ path: 'project', message: expect.any(String) }] });
     expect((await post('/app-api/v1/thoughts', { title: 'T', body: 'b', tag: ['x'] })).json().issues).toEqual([{ path: 'tag', message: 'unknown field' }]);
+    expect((await post('/app-api/v1/thoughts', { title: 'T', body: 'b', slug: 'vault' })).json().issues).toEqual([{ path: 'slug', message: 'unknown field' }]);
     expect((await post('/app-api/v1/notes', { title: 'T', body: 'b', summary: 's' })).json().issues).toEqual([{ path: 'summary', message: 'unknown field' }]);
     expect((await post('/app-api/v1/thoughts', { title: 'T' })).json().issues).toEqual([{ path: 'body', message: expect.any(String) }]);
     expect((await post('/app-api/v1/thoughts', { title: 'x'.repeat(201), body: 'b' })).json()).toMatchObject({ error: 'validation_failed', issues: [{ path: '' }] });

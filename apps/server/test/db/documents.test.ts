@@ -119,6 +119,14 @@ describe('reading documents with Fornax', () => {
       .rejects.toMatchObject({ code: 'not_found' });
   });
 
+  it('refuses a job that is not a parse job', async () => {
+    const pdf = await document(PDF);
+    const [job] = await db.insert(reportJobs).values({ attachmentId: pdf.id, kind: 'transcribe' }).returning();
+    await expect(db.transaction((tx) => storeParsedDocument(tx, job!.id, { text: 'x', model: null, pages: null, tables: null })))
+      .rejects.toThrow(/not a parse job/);
+    expect(await jobOf(pdf.id)).toMatchObject({ kind: 'transcribe', status: 'queued' });
+  });
+
   it('shows the state of reading: waiting with the note and the back-off, running with progress, failed with the error', async () => {
     const a = await document(PDF);
     await enqueueParse(db, a.id);

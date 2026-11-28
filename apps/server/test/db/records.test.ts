@@ -143,6 +143,9 @@ describe('resolveRecord with a playbook slug', () => {
     await expect(resolveRecord(db, 'tabula:Move_Project')).rejects.toMatchObject({
       code: 'bad_request', message: expect.stringMatching(/must be a reference .*; tabula: also takes the slug of a playbook \(e\.g\. tabula:move-project\)$/),
     });
+    await expect(resolveRecord(db, 'tabula:12a')).rejects.toMatchObject({
+      code: 'bad_request', message: expect.not.stringContaining('slug'),
+    });
   });
 });
 

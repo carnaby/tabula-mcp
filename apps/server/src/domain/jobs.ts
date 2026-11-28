@@ -156,7 +156,7 @@ export type JobCounts = {
   failed: number;
 };
 
-/** How many recordings of open reports wait, run and failed. */
+/** How many recordings and documents of open reports wait, run and failed. */
 export async function transcriptionStatus(db: Db): Promise<JobCounts> {
   const counts = await db
     .select({ status: reportJobs.status, n: count() })

@@ -27,10 +27,13 @@ const FORNAX_MIMES = new Set([
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ]);
 
+/** The media type of a stored mime without parameters, lower case. */
+export const mimeBase = (mime: string): string => (mime.split(';')[0] ?? '').trim().toLowerCase();
+
 /** Who reads the text of a document: its own file, Fornax, or nobody (other types). Decided by the stored mime. */
 export function documentReader(a: Pick<Attachment, 'kind' | 'mime'>): DocumentReader | null {
   if (a.kind !== 'document') return null;
-  const mime = (a.mime.split(';')[0] ?? '').trim().toLowerCase();
+  const mime = mimeBase(a.mime);
   if (FILE_MIMES.has(mime)) return 'file';
   return FORNAX_MIMES.has(mime) ? 'fornax' : null;
 }
@@ -164,6 +167,7 @@ export async function storeParsedDocument(
 ): Promise<{ characters: number }> {
   const [job] = await tx.select().from(reportJobs).where(eq(reportJobs.id, jobId)).for('update');
   if (!job) throw notFound(`job ${jobId} does not exist (the document was deleted?)`);
+  if (job.kind !== 'parse') throw new Error(`job ${jobId} is not a parse job`);
   const { characters } = await storeDocumentText(tx, job.attachmentId, { ...input, source: 'fornax' }, now);
   await tx
     .update(reportJobs)

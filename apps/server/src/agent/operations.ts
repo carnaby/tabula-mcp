@@ -3,7 +3,7 @@ import type { Db } from '../db/client.js';
 import { AGENT_READ_ONLY, badRequest, DomainError, forbidden, notFound } from '../domain/errors.js';
 import { getFile, listFiles, type ProjectFile } from '../domain/files.js';
 import {
-  DOCUMENT_LIMITS, type DocumentState, documentHead, documentPrefixes, documentReader, documentStates, getDocumentText,
+  DOCUMENT_LIMITS, type DocumentState, documentHead, documentPrefixes, documentReader, documentStates, getDocumentText, mimeBase,
 } from '../domain/documents.js';
 import { isRecording, type PendingState, type TranscriptState, transcriptStates } from '../domain/jobs.js';
 import { createMemory, deprecateMemory, type Memory } from '../domain/memories.js';
@@ -20,7 +20,7 @@ import type { FfmpegPaths } from '../media/ffmpeg.js';
 import { signMediaPath } from '../media/sign.js';
 import type { MediaStore } from '../media/store.js';
 import {
-  type Attachment, attachmentImage, createReport, frameAt, getReport, listAttachments, pageReports, parseTimestamp,
+  type Attachment, attachmentImage, createReport, frameAt, listAttachments, pageReports, parseTimestamp,
   type Report, requireAttachment, type ReportStatus, type ReportStatusFilter, updateReport,
 } from '../domain/reports.js';
 import { clock, sliceLines, transcriptLines } from '../domain/transcripts.js';
@@ -429,7 +429,6 @@ function waitingText(queued: Extract<PendingState, { status: 'queued' }> | null,
   return `waiting for Fornax${note ? `: ${note}` : ''}; ask again later`;
 }
 
-const mimeBase = (a: Attachment): string => (a.mime.split(';')[0] ?? '').trim().toLowerCase();
 
 /** Why a document has no text (yet), in words an agent can pass on. */
 function documentNote(a: Attachment, s: DocumentState | undefined, fornaxEnabled: boolean): string {
@@ -648,7 +647,7 @@ export async function agentGetDocument(ctx: AgentContext, input: { attachment_id
   if (a.kind === 'video' || a.kind === 'audio') throw badRequest(`attachment ${id} is ${kindText(a)}; read its transcript with get_transcript`);
   if (a.kind === 'image' || a.kind === 'frame') throw badRequest(`attachment ${id} is ${kindText(a)}; look at it with view_attachment`);
   if (documentReader(a) === null) {
-    throw badRequest(`attachment ${id} is a document Tabula cannot read (${mimeBase(a)}); the url in get_report downloads it`);
+    throw badRequest(`attachment ${id} is a document Tabula cannot read (${mimeBase(a.mime)}); the url in get_report downloads it`);
   }
   const doc = await getDocumentText(ctx.db, id);
   if (!doc) {

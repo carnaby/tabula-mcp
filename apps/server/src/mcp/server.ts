@@ -273,6 +273,7 @@ export function buildMcpServer(ctx: McpContext): McpServer {
         title: z.string().describe('Specific one-line title, max 200 characters.'),
         body: z.string().describe('Markdown, max 50 000 characters.'),
         tags: tagsParam,
+        slug: z.string().optional().describe('Only when the user asks for one: the playbook name, e.g. "move-project"; tabula:move-project then opens this thought.'),
         model: modelParam,
       }),
     },
@@ -290,6 +291,7 @@ export function buildMcpServer(ctx: McpContext): McpServer {
         append: z.string().optional().describe('Markdown added at the end after a blank line.'),
         tags: z.array(z.string()).optional().describe('Replaces all tags.'),
         archived: z.boolean().optional().describe('true moves the thought to the archive, false brings it back. Needs no expected_version and keeps the version.'),
+        slug: z.string().nullable().optional().describe('Sets or changes the playbook name; null removes it. Needs no expected_version and keeps the version.'),
         expected_version: z.number().int().positive().optional().describe('The version you read (from get or find_thoughts). Required with body or title; optional with append only.'),
         model: modelParam,
       }),
@@ -304,6 +306,7 @@ export function buildMcpServer(ctx: McpContext): McpServer {
       inputSchema: z.object({
         query: z.string().optional().describe('Words to look for (prefix match). Omit for the newest thoughts.'),
         tag: z.string().optional(),
+        playbooks: z.boolean().optional().describe('true: only playbooks (thoughts with a slug), ordered by slug. Only when the user asks for their playbooks.'),
         limit: z.number().int().min(1).max(50).default(10),
         offset: z.number().int().min(0).default(0).describe('How many to skip, for the next page (e.g. 50 after a full page of 50).'),
       }),

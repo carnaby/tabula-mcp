@@ -6,6 +6,13 @@
           { "type": "command", "command": "node ~/.tabula/tabula.mjs pull --hook", "timeout": 10 }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node ~/.tabula/tabula.mjs prompt --hook", "timeout": 5 }
+        ]
+      }
     ]
   }
 }

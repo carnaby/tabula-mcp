@@ -89,7 +89,7 @@ export function AgentsPanel({ project }: { project: string }) {
             }}
           >
             <Field label="Add agent" hint="Lowercase letters, digits and dashes; the file docs/agents/<name>.md is created.">
-              {(id) => <Input id={id} className="t-mono" value={name} onChange={(e) => { setName(e.target.value); setAddError(undefined); }} />}
+              {(id) => <Input id={id} className="t-mono" autoComplete="off" spellCheck={false} value={name} onChange={(e) => { setName(e.target.value); setAddError(undefined); }} />}
             </Field>
             {addError && <Alert tone="danger">{addError}</Alert>}
             <div className="t-row">

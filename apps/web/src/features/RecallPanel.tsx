@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useQuery } from '../hooks/data';
 import { copyText } from '../format';
@@ -22,10 +22,12 @@ export function recallMeter(tokens: number, budget: number, over = false): { pct
 export function RecallPanel({ project, agent: preselected }: { project: string; agent?: string }) {
   const agents = useQuery((s) => api.agents(project, s), [project], { topics: ['files', 'projects'] });
   const [picked, setPicked] = useState<string | undefined>(undefined);
+  // A new link to another agent of the same project overrides an earlier pick.
+  useEffect(() => setPicked(undefined), [project, preselected]);
   const names = agents.data?.rolesEnabled ? agents.data.agents.map((a) => a.name) : [];
   const several = names.length > 1;
   // The digest of one agent only when there are several; wait for the list so the first fetch is the right one.
-  const agent = several ? picked ?? preselected ?? names[0] : undefined;
+  const agent = several ? picked ?? (preselected && names.includes(preselected) ? preselected : names[0]) : undefined;
   const q = useQuery((s) => api.recall(project, s, agent), [project, agent], {
     topics: ['memories', 'files'],
     enabled: !!agents.data || !!agents.error,

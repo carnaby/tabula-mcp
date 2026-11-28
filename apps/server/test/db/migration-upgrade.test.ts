@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createDb } from '../../src/db/client.js';
+import { resolveRecord } from '../../src/domain/records.js';
 import { findThoughts } from '../../src/domain/thoughts.js';
 
 const DIR = fileURLToPath(new URL('../../drizzle/', import.meta.url));
@@ -271,6 +272,73 @@ describe('playbook slug on thoughts (migration 0028)', () => {
       expect(await c`SELECT slug FROM thoughts`).toEqual([{ slug: null }]);
       await c`INSERT INTO thoughts (title, source, edited_by, slug) VALUES ('A', 'human', 'human', 'vault')`;
       await expect(c`INSERT INTO thoughts (title, source, edited_by, slug) VALUES ('B', 'human', 'human', 'vault')`).rejects.toThrow(/thoughts_slug_idx/);
+    } finally {
+      await c.end();
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    }
+  });
+});
+
+describe('notes move into thoughts (migration 0029)', () => {
+  const A = '11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const B = '22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const C = '33333333-cccc-4ccc-8ccc-cccccccccccc';
+
+  it('copies every note into a thought with the same id and drops notes', async () => {
+    const name = 'tabula_upgrade_notes';
+    await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    const url = new URL(upgradeUrl);
+    url.pathname = `/${name}`;
+    const c = postgres(url.href, { max: 1, onnotice: () => {} });
+    try {
+      for (const m of migrations.filter((x) => x.file < '0029')) for (const s of m.statements) await c.unsafe(s);
+      await c`INSERT INTO notes (id, title, summary, body, tags, pinned, project_id, created_at, updated_at)
+        VALUES (${A}, 'Tabula pre chat', 'Zhrnutie', 'Text', ${'{chat,mcp}'}::text[], true, 'global', '2026-11-10T10:00:00Z', '2026-11-10T16:57:25Z')`;
+      await c`INSERT INTO notes (id, title, summary, body) VALUES (${B}, 'B', '', 'Len text')`;
+      await c`INSERT INTO notes (id, title, summary, body) VALUES (${C}, 'C', 'Len zhrnutie', '')`;
+      for (const m of migrations.filter((x) => x.file >= '0029')) for (const s of m.statements) await c.unsafe(s);
+      const rows = await c`SELECT * FROM thoughts`;
+      const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+      expect(rows).toHaveLength(3);
+      expect(byId[A]).toMatchObject({ title: 'Tabula pre chat', body: 'Zhrnutie\n\nText', tags: ['chat', 'mcp'], pinned: true,
+        archived: false, slug: null, source: 'human', edited_by: 'human', edited_by_model: null, version: 1 });
+      expect(byId[A].created_at.toISOString()).toBe('2026-11-10T10:00:00.000Z');
+      expect(byId[A].updated_at.toISOString()).toBe('2026-11-10T16:57:25.000Z');
+      expect(byId[B].body).toBe('Len text');
+      expect(byId[C].body).toBe('Len zhrnutie');
+      expect((await c`SELECT to_regclass('notes') AS t`)[0]!.t).toBeNull();
+      expect((await c`SELECT description FROM projects WHERE id = 'global'`)[0]!.description).toBe('Rules that apply to every project.');
+
+      const { db, close } = createDb(url.href);
+      try {
+        const rec = await resolveRecord(db, 'tabula:' + A.slice(0, 8));
+        expect(rec.type).toBe('thought');
+        const found = await findThoughts(db, { query: 'zhrnut' });
+        expect(found.map((t) => t.id).sort()).toEqual([A, C]);
+      } finally {
+        await close();
+      }
+    } finally {
+      await c.end();
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    }
+  });
+
+  it('stops and keeps the notes when a note does not fit a thought', async () => {
+    const name = 'tabula_upgrade_notes_fail';
+    await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    const url = new URL(upgradeUrl);
+    url.pathname = `/${name}`;
+    const c = postgres(url.href, { max: 1, onnotice: () => {} });
+    try {
+      for (const m of migrations.filter((x) => x.file < '0029')) for (const s of m.statements) await c.unsafe(s);
+      await c`INSERT INTO notes (title) VALUES (${'x'.repeat(201)})`;
+      const move = migrations.find((m) => m.file.startsWith('0029'))!;
+      await expect((async () => { for (const s of move.statements) await c.unsafe(s); })()).rejects.toThrow(/thoughts_title_len/);
+      expect((await c`SELECT count(*)::int AS n FROM notes`)[0]!.n).toBe(1);
+      expect((await c`SELECT count(*)::int AS n FROM thoughts`)[0]!.n).toBe(0);
     } finally {
       await c.end();
       await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);

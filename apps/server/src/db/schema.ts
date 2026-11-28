@@ -78,28 +78,6 @@ export const memories = pgTable(
   ],
 );
 
-export const notes = pgTable(
-  'notes',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    projectId: text('project_id').references(() => projects.id, { onDelete: 'restrict' }),
-    title: text('title').notNull(),
-    summary: text('summary').notNull().default(''),
-    body: text('body').notNull().default(''),
-    tags: text('tags').array().notNull().default(sql`'{}'::text[]`),
-    pinned: boolean('pinned').notNull().default(false),
-    ...timestamps,
-    search: tsvector('search').generatedAlwaysAs(
-      sql`setweight(to_tsvector('tabula'::regconfig, coalesce(title, '')), 'A') || setweight(to_tsvector('tabula'::regconfig, tabula_tags_text(tags)), 'B') || setweight(to_tsvector('tabula'::regconfig, coalesce(summary, '') || ' ' || coalesce(body, '')), 'C')`,
-    ),
-  },
-  (t) => [
-    index('notes_search_idx').using('gin', t.search),
-    index('notes_project_idx').on(t.projectId),
-    check('notes_summary_len', sql`char_length(${t.summary}) <= 200`),
-  ],
-);
-
 /**
  * Thoughts: a personal notebook outside projects. Written by the human or, on the user's request, by an agent
  * (e.g. "save this to Tabula" in a claude.ai chat). Never part of the recall digest.

@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import { memories, notes, projectFileRevisions, projectFiles, projects, reportAttachments, reportDocuments, reportJobs, reports, reportTranscripts, thoughts } from '../../src/db/schema.js';
+import { memories, projectFileRevisions, projectFiles, projects, reportAttachments, reportDocuments, reportJobs, reports, reportTranscripts, thoughts } from '../../src/db/schema.js';
 import { seedProject, useTestDb } from '../helpers.js';
 
 const db = useTestDb();
@@ -35,7 +35,7 @@ describe('schema', () => {
     const rows = await db.execute<{ indexname: string }>(sql`
       SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexdef LIKE '%USING gin (search)%' ORDER BY indexname`);
     expect([...rows].map((r) => r.indexname)).toEqual([
-      'memories_search_idx', 'notes_search_idx', 'project_files_search_idx', 'report_documents_search_idx',
+      'memories_search_idx', 'project_files_search_idx', 'report_documents_search_idx',
       'report_transcripts_search_idx', 'reports_search_idx',
       'thoughts_search_idx',
     ]);
@@ -46,12 +46,6 @@ describe('schema', () => {
     await expect(
       db.insert(memories).values({ projectId: 'demo', kind: 'fact', title: 'x'.repeat(121), body: 'b', source: 'human' }),
     ).rejects.toMatchObject({ cause: { message: expect.stringMatching(/memories_title_len/) } });
-  });
-
-  it('allows notes without a project (the notebook)', async () => {
-    await db.insert(notes).values({ title: 'Loose note' });
-    const [row] = await db.select().from(notes);
-    expect(row!.projectId).toBeNull();
   });
 
   it('keeps one file per project and path, with a path-aware search vector', async () => {

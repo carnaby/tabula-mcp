@@ -192,8 +192,8 @@ export const apiRoutes: FastifyPluginAsync<{ db: Db; config: Config; store: Medi
   // Recall preview
   app.get('/recall/:project', async (req) => {
     const { project } = parse(z.object({ project: z.string() }), req.params);
-    const { state } = parse(z.object({ state: z.enum(['0', '1']).optional() }), req.query);
-    const d = await recall(db, project, { includeState: state !== '0' });
+    const { state, agent } = parse(z.object({ state: z.enum(['0', '1']).optional(), agent: z.string().optional() }), req.query);
+    const d = await recall(db, project, { includeState: state !== '0', ...(agent !== undefined && { agent }) });
     return { ...d, budget: DIGEST_BUDGET };
   });
 };

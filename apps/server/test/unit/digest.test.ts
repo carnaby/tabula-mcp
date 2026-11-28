@@ -218,3 +218,32 @@ describe('firstSentence', () => {
   it('keeps text without terminator', () => expect(firstSentence('no end here')).toBe('no end here'));
   it('flattens whitespace', () => expect(firstSentence('A\n  b! c')).toBe('A b!'));
 });
+
+describe('buildDigest: role note', () => {
+  const roleNote = 'Tabula: your role in project acme is ships-3d. Other agents of this project: none; do not read their files.';
+
+  it('prints the note right after the header and counts it in the tokens', () => {
+    const plain = buildDigest(fixture);
+    const withNote = buildDigest({ ...fixture, roleNote });
+    const [head, note, ...rest] = withNote.text.split('\n\n');
+    expect(head).toBe('# Tabula · acme · 2026-10-26');
+    expect(note).toBe(roleNote);
+    expect([head, ...rest].join('\n\n')).toBe(plain.text.trimEnd() + '\n');
+    expect(withNote.tokens).toBe(estimateTokens(withNote.text));
+    expect(withNote.tokens).toBeGreaterThan(plain.tokens);
+  });
+
+  it('never trims the note: the rest and the state give way, and an over-budget warning follows the header block', () => {
+    const d = buildDigest({ ...fixture, roleNote, budget: 60 });
+    expect(d.text).toContain(roleNote);
+    expect(d.overBudget).toBe(true);
+    const parts = d.text.split('\n\n');
+    expect(parts.slice(0, 2)).toEqual(['# Tabula · acme · 2026-10-26', roleNote]);
+    expect(parts[2]).toMatch(/^\(Over budget: ~\d+ tokens of 60 after all trimming/);
+  });
+
+  it('a note alone still gets the "no files" text', () => {
+    const d = buildDigest({ project: 'acme', date: '2026-10-26', memories: [], files: [], roleNote });
+    expect(d.text).toBe(`# Tabula · acme · 2026-10-26\n\n${roleNote}\n\nNo global rules and no synced files yet. Files appear here after \`tabula push\` in a repository with a \`.tabula.json\`.\n`);
+  });
+});

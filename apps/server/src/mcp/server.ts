@@ -124,9 +124,10 @@ export function buildMcpServer(ctx: McpContext): McpServer {
       inputSchema: z.object({
         project: projectParam,
         include_state: z.boolean().default(true).describe('Include the content of the project state files. Pass false only when the `tabula` command restored them to disk (Claude Code on a computer with the repository).'),
+        agent: z.string().optional().describe('The agent role to take when the project has agent roles (its recall tells you which; case does not matter). Only the state of that agent is returned. Ignored when the project has no roles.'),
       }),
     },
-    ({ project, include_state }) => run(() => agentRecall(ctx, project, include_state)),
+    ({ project, include_state, agent }) => run(() => agentRecall(ctx, project, include_state, agent)),
   );
 
   server.registerTool(

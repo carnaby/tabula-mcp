@@ -1,9 +1,10 @@
-import { and, asc, count, desc, eq, lte, ne, sql } from 'drizzle-orm';
+import { refOf } from '@tabula/shared/refs';
+import { and, asc, count, desc, eq, isNotNull, lte, ne, sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { thoughtRevisions, thoughts } from '../db/schema.js';
-import { conflict, notFound } from './errors.js';
+import { badRequest, conflict, isUniqueViolation, notFound } from './errors.js';
 import { matchesPrefix, type Page, type PageQuery, pageWindow, prefixTsQuery } from './paging.js';
-import { normalizeTags, validateThoughtText } from './validation.js';
+import { normalizeSlug, normalizeTags, validateThoughtText } from './validation.js';
 
 /** Older agent revisions beyond this many are dropped; revisions written by the human are never pruned. */
 export const KEEP_REVISIONS = 50;
@@ -13,6 +14,7 @@ const cols = {
   title: thoughts.title,
   body: thoughts.body,
   tags: thoughts.tags,
+  slug: thoughts.slug,
   pinned: thoughts.pinned,
   archived: thoughts.archived,
   source: thoughts.source,
@@ -28,6 +30,7 @@ export type Thought = {
   title: string;
   body: string;
   tags: string[];
+  slug: string | null;
   pinned: boolean;
   archived: boolean;
   source: 'agent' | 'human';
@@ -59,24 +62,44 @@ export async function getThought(db: Db, id: string): Promise<Thought | undefine
   return row;
 }
 
+/** A playbook is found by its slug, exactly; archived thoughts keep theirs. */
+export async function getThoughtBySlug(db: Db, slug: string): Promise<Thought | undefined> {
+  const [row] = await db.select(cols).from(thoughts).where(eq(thoughts.slug, slug));
+  return row;
+}
+
+/** The "taken" error naming the holder of a slug; undefined when nobody holds it, so the caller rethrows the original. */
+async function slugTaken(db: Db, slug: string): Promise<Error | undefined> {
+  const holder = await getThoughtBySlug(db, slug);
+  if (!holder) return undefined;
+  return badRequest(`slug "${slug}" is already used by thought ${refOf(holder.id)} (${holder.title}); choose another slug`);
+}
+
 export async function createThought(
   db: Db,
-  input: { title: string; body?: string; tags?: string[]; pinned?: boolean },
+  input: { title: string; body?: string; tags?: string[]; pinned?: boolean; slug?: string | null },
   editor: Editor,
 ): Promise<Thought> {
   const text = validateThoughtText({ title: input.title, body: input.body ?? '' });
-  const [row] = await db
-    .insert(thoughts)
-    .values({
-      ...text,
-      tags: normalizeTags(input.tags),
-      pinned: input.pinned ?? false,
-      source: editor.source,
-      editedBy: editor.label,
-      editedByModel: editor.model ?? null,
-    })
-    .returning(cols);
-  return row!;
+  const slug = normalizeSlug(input.slug) ?? null;
+  try {
+    const [row] = await db
+      .insert(thoughts)
+      .values({
+        ...text,
+        tags: normalizeTags(input.tags),
+        slug,
+        pinned: input.pinned ?? false,
+        source: editor.source,
+        editedBy: editor.label,
+        editedByModel: editor.model ?? null,
+      })
+      .returning(cols);
+    return row!;
+  } catch (e) {
+    if (slug && isUniqueViolation(e)) throw (await slugTaken(db, slug)) ?? e;
+    throw e;
+  }
 }
 
 export type ThoughtPatch = {
@@ -85,6 +108,8 @@ export type ThoughtPatch = {
   /** Appended to the body after a blank line (agents adding to an existing thought). */
   append?: string;
   tags?: string[];
+  /** A playbook slug; null or blank removes it. Not versioned: it never touches the version, a revision or updatedAt. */
+  slug?: string | null;
   pinned?: boolean;
   archived?: boolean;
   /** Reject the write if someone else changed the thought since this version was read. */
@@ -93,9 +118,19 @@ export type ThoughtPatch = {
 
 /**
  * Content changes (title, body, tags) bump the version and keep the previous one as a revision;
- * pinning and archiving do not.
+ * pinning, archiving and the slug do not.
  */
 export async function updateThought(db: Db, id: string, patch: ThoughtPatch, editor: Editor): Promise<Thought> {
+  const slug = normalizeSlug(patch.slug);
+  try {
+    return await updateThoughtTx(db, id, patch, slug, editor);
+  } catch (e) {
+    if (slug && isUniqueViolation(e)) throw (await slugTaken(db, slug)) ?? e;
+    throw e;
+  }
+}
+
+function updateThoughtTx(db: Db, id: string, patch: ThoughtPatch, slug: string | null | undefined, editor: Editor): Promise<Thought> {
   return db.transaction(async (tx) => {
     const [cur] = await tx.select(cols).from(thoughts).where(eq(thoughts.id, id)).for('update');
     if (!cur) throw notFound(`thought ${id} does not exist`);
@@ -131,6 +166,7 @@ export async function updateThought(db: Db, id: string, patch: ThoughtPatch, edi
       .update(thoughts)
       .set({
         ...(contentChanged && { ...text, tags, editedBy: editor.label, editedByModel: editor.model ?? null, version: cur.version + 1 }),
+        ...(slug !== undefined && { slug }),
         ...(patch.pinned !== undefined && { pinned: patch.pinned }),
         ...(patch.archived !== undefined && { archived: patch.archived }),
         ...(!contentChanged && { updatedAt: cur.updatedAt }),
@@ -164,7 +200,11 @@ export async function restoreRevision(db: Db, id: string, revisionId: string, ed
 export const THOUGHT_SORTS = ['updatedAt', 'createdAt', 'title'] as const;
 export type ThoughtSort = (typeof THOUGHT_SORTS)[number];
 
-export type ThoughtFilter = { q?: string; tag?: string; archived?: boolean | 'all'; source?: 'agent' | 'human' };
+export type ThoughtFilter = {
+  q?: string; tag?: string; archived?: boolean | 'all'; source?: 'agent' | 'human';
+  /** Only thoughts with a slug. */
+  playbooks?: boolean;
+};
 
 function thoughtWhere(f: ThoughtFilter) {
   const tsq = prefixTsQuery(f.q);
@@ -173,6 +213,7 @@ function thoughtWhere(f: ThoughtFilter) {
     archived !== 'all' ? eq(thoughts.archived, archived) : undefined,
     f.tag ? sql`${f.tag.trim().toLowerCase()} = ANY(${thoughts.tags})` : undefined,
     f.source ? eq(thoughts.source, f.source) : undefined,
+    f.playbooks ? isNotNull(thoughts.slug) : undefined,
     tsq ? matchesPrefix(thoughts.search, tsq) : undefined,
   );
 }
@@ -200,33 +241,33 @@ export async function thoughtTags(db: Db): Promise<{ tag: string; count: number 
 }
 
 export type ThoughtHit = {
-  id: string; title: string; tags: string[]; snippet: string; version: number; edited_by: string; model: string | null; updated_at: string;
+  id: string; title: string; slug: string | null; tags: string[]; snippet: string; version: number; edited_by: string; model: string | null; updated_at: string;
 };
 
 /** For agents: newest first without a query, best match first with one; `offset` skips that many for the next page. */
-export async function findThoughts(db: Db, p: { query?: string; tag?: string; limit?: number; offset?: number }): Promise<ThoughtHit[]> {
+export async function findThoughts(db: Db, p: { query?: string; tag?: string; playbooks?: boolean; limit?: number; offset?: number }): Promise<ThoughtHit[]> {
   const limit = Math.min(Math.max(Math.trunc(p.limit ?? 10), 1), 50);
   const offset = Math.max(Math.trunc(p.offset ?? 0), 0);
   const tsq = prefixTsQuery(p.query);
-  const where = thoughtWhere({ q: p.query, tag: p.tag });
+  const where = thoughtWhere({ q: p.query, tag: p.tag, playbooks: p.playbooks });
   const snippet = tsq
     ? sql<string>`ts_headline('tabula', ${thoughts.body}, to_tsquery('tabula', ${tsq}), 'MaxWords=30, MinWords=10, MaxFragments=1, StartSel=**, StopSel=**')`
     : sql<string>`left(${thoughts.body}, 200)`;
   const rows = await db
     .select({
-      id: thoughts.id, title: thoughts.title, tags: thoughts.tags, snippet, version: thoughts.version,
+      id: thoughts.id, title: thoughts.title, slug: thoughts.slug, tags: thoughts.tags, snippet, version: thoughts.version,
       editedBy: thoughts.editedBy, editedByModel: thoughts.editedByModel, updatedAt: thoughts.updatedAt,
     })
     .from(thoughts)
     .where(where)
     .orderBy(
       ...(tsq ? [desc(sql`ts_rank(${thoughts.search}, to_tsquery('tabula', ${tsq}))`)] : []),
-      desc(thoughts.updatedAt),
+      ...(p.playbooks ? [asc(thoughts.slug)] : [desc(thoughts.updatedAt)]),
       asc(thoughts.id),
     )
     .limit(limit)
     .offset(offset);
   return rows.map((r) => ({
-    id: r.id, title: r.title, tags: r.tags, snippet: r.snippet, version: r.version, edited_by: r.editedBy, model: r.editedByModel, updated_at: r.updatedAt.toISOString(),
+    id: r.id, title: r.title, slug: r.slug, tags: r.tags, snippet: r.snippet, version: r.version, edited_by: r.editedBy, model: r.editedByModel, updated_at: r.updatedAt.toISOString(),
   }));
 }

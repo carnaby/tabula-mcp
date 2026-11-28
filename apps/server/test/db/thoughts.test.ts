@@ -1,6 +1,7 @@
+import { refOf } from '@tabula/shared/refs';
 import { describe, expect, it } from 'vitest';
 import {
-  createThought, findThoughts, HUMAN, KEEP_REVISIONS, listRevisions, pageThoughts, restoreRevision, updateThought,
+  createThought, findThoughts, getThoughtBySlug, HUMAN, KEEP_REVISIONS, listRevisions, pageThoughts, restoreRevision, updateThought,
 } from '../../src/domain/thoughts.js';
 import { useTestDb } from '../helpers.js';
 
@@ -52,5 +53,55 @@ describe('thoughts', () => {
     expect((await findThoughts(db, { query: 'keys' })).map((h) => h.id)).toEqual([b.id]);
     expect((await findThoughts(db, { tag: 'MUSIC' })).map((h) => h.id)).toEqual([a.id]);
     expect((await findThoughts(db, {})).map((h) => h.id)).toEqual([b.id, a.id]);
+  });
+});
+
+describe('playbook slugs', () => {
+  it('sets, changes and removes a slug without a new version, a revision or a new updatedAt', async () => {
+    const t = await createThought(db, { title: 'Move a project', body: 'When to use: moving a repo.', slug: 'move-project' }, agent);
+    expect(t).toMatchObject({ slug: 'move-project', version: 1 });
+    const changed = await updateThought(db, t.id, { slug: ' Move-Repo ' }, HUMAN);
+    expect(changed).toMatchObject({ slug: 'move-repo', version: 1, editedBy: 'claude-ai' });
+    expect(changed.updatedAt.getTime()).toBe(t.updatedAt.getTime());
+    expect(await listRevisions(db, t.id)).toEqual([]);
+    expect((await updateThought(db, t.id, { slug: null }, HUMAN)).slug).toBeNull();
+    expect((await updateThought(db, t.id, { slug: 'vault' }, HUMAN)).slug).toBe('vault');
+    expect((await updateThought(db, t.id, { slug: '' }, HUMAN)).slug).toBeNull();
+    await expect(updateThought(db, t.id, { slug: '1234' }, HUMAN)).rejects.toMatchObject({ code: 'bad_request' });
+  });
+
+  it('refuses a slug another thought has, naming that thought, also an archived one', async () => {
+    const a = await createThought(db, { title: 'Vault', slug: 'vault' }, HUMAN);
+    await updateThought(db, a.id, { archived: true }, HUMAN);
+    const b = await createThought(db, { title: 'Other' }, HUMAN);
+    await expect(updateThought(db, b.id, { slug: 'vault' }, HUMAN)).rejects.toMatchObject({
+      code: 'bad_request', message: `slug "vault" is already used by thought ${refOf(a.id)} (Vault); choose another slug`,
+    });
+    await expect(createThought(db, { title: 'Dup', slug: 'VAULT' }, HUMAN)).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining(refOf(a.id)) });
+    expect((await updateThought(db, a.id, { slug: 'vault' }, HUMAN)).slug).toBe('vault');
+    expect((await updateThought(db, a.id, { slug: 'old-vault' }, HUMAN)).slug).toBe('old-vault'); // archived thoughts take a slug too
+    expect(await getThoughtBySlug(db, 'old-vault')).toMatchObject({ id: a.id, archived: true });
+    expect(await getThoughtBySlug(db, 'vault')).toBeUndefined();
+  });
+
+  it('keeps the slug when a revision is restored', async () => {
+    const t = await createThought(db, { title: 'T', body: 'v1', slug: 'move-project' }, HUMAN);
+    await updateThought(db, t.id, { body: 'v2' }, agent);
+    await updateThought(db, t.id, { slug: 'move-repo' }, HUMAN);
+    const [rev] = await listRevisions(db, t.id);
+    expect(await restoreRevision(db, t.id, rev!.id, HUMAN)).toMatchObject({ body: 'v1', version: 3, slug: 'move-repo' });
+  });
+
+  it('lists only active playbooks, by slug, with the slug on every hit', async () => {
+    const z = await createThought(db, { title: 'Zeta', body: 'deploy steps', slug: 'zeta' }, HUMAN);
+    const m = await createThought(db, { title: 'Mid', body: 'deploy notes', slug: 'move-project' }, HUMAN);
+    const plain = await createThought(db, { title: 'Plain', body: 'deploy idea' }, HUMAN);
+    const old = await createThought(db, { title: 'Old', slug: 'old-way' }, HUMAN);
+    await updateThought(db, old.id, { archived: true }, HUMAN);
+    expect((await findThoughts(db, { playbooks: true })).map((h) => h.slug)).toEqual(['move-project', 'zeta']);
+    // Equal rank, so by slug.
+    expect((await findThoughts(db, { playbooks: true, query: 'deploy' })).map((h) => h.id)).toEqual([m.id, z.id]);
+    expect((await findThoughts(db, {})).find((h) => h.id === plain.id)).toMatchObject({ slug: null });
+    expect((await pageThoughts(db, { playbooks: true })).items.map((t) => t.id).sort()).toEqual([z.id, m.id].sort());
   });
 });

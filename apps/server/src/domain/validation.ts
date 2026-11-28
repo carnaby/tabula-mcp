@@ -1,3 +1,4 @@
+import { playbookSlugProblem } from '@tabula/shared/refs';
 import { badRequest } from './errors.js';
 
 export const LIMITS = { title: 120, body: 2000, noteSummary: 200, thoughtTitle: 200, thoughtBody: 50_000 } as const;
@@ -64,6 +65,16 @@ export function normalizeTags(tags?: readonly string[]): string[] {
     if (v) out.add(v);
   }
   return [...out];
+}
+
+/** A playbook slug from outside: undefined leaves it alone, null or blank removes it, anything else is trimmed, lowercased and checked. */
+export function normalizeSlug(raw: string | null | undefined): string | null | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return null;
+  const problem = playbookSlugProblem(trimmed.toLowerCase());
+  if (problem) throw badRequest(`slug "${trimmed}" is invalid: ${problem}`);
+  return trimmed.toLowerCase();
 }
 
 const LABEL = /^[a-z0-9._-]{1,40}$/;

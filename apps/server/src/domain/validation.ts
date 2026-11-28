@@ -1,7 +1,7 @@
 import { playbookSlugProblem } from '@tabula/shared/refs';
 import { badRequest } from './errors.js';
 
-export const LIMITS = { title: 120, body: 2000, noteSummary: 200, thoughtTitle: 200, thoughtBody: 50_000 } as const;
+export const LIMITS = { title: 120, body: 2000, thoughtTitle: 200, thoughtBody: 50_000 } as const;
 
 /** The order is also the order of sections in the digest. */
 export const MEMORY_KINDS = ['rule', 'gotcha', 'decision', 'fact'] as const;
@@ -34,15 +34,6 @@ export function validateMemoryText(input: { title: string; body: string }): { ti
   const b = charCount(body);
   if (b > LIMITS.body) throw badRequest(`body is ${b} characters; the limit is ${LIMITS.body}.`);
   return { title, body };
-}
-
-export function validateNoteText(input: { title: string; summary: string }): { title: string; summary: string } {
-  const title = requireTitle(input.title);
-  const summary = input.summary.trim();
-  rejectNul(summary, 'summary');
-  const s = charCount(summary);
-  if (s > LIMITS.noteSummary) throw badRequest(`summary is ${s} characters; the limit is ${LIMITS.noteSummary}.`);
-  return { title, summary };
 }
 
 export function validateThoughtText(input: { title: string; body: string }): { title: string; body: string } {

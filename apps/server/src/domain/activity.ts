@@ -4,11 +4,11 @@ import { and, eq, gte, isNull, lt, or, type SQL, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { Db } from '../db/client.js';
 import {
-  notes, oauthConnections, projectFileRevisions, projectFiles, reportAttachments, reports, reportTranscripts, thoughtRevisions, thoughts,
+  oauthConnections, projectFileRevisions, projectFiles, reportAttachments, reports, reportTranscripts, thoughtRevisions, thoughts,
 } from '../db/schema.js';
 import { badRequest } from './errors.js';
 
-export const ACTIVITY_TYPES = ['files', 'reports', 'thoughts', 'notes'] as const;
+export const ACTIVITY_TYPES = ['files', 'reports', 'thoughts'] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 /** File versions of one project and author whose neighbours are at most this far apart make one row. */
 export const FILE_BATCH_GAP_MS = 5 * 60_000;
@@ -30,15 +30,15 @@ const LEGACY_CLI = 'cli';
 
 /** One change before merging. */
 export type ActivityEvent = {
-  kind: 'file' | 'report' | 'transcript' | 'thought' | 'note';
-  /** The changed record: a file, report, recording (for a transcript), thought or note. */
+  kind: 'file' | 'report' | 'transcript' | 'thought';
+  /** The changed record: a file, report, recording (for a transcript) or thought. */
   recordId: string;
   title: string;
   project: string | null;
   /** 'human', 'cli', an agent's label, or 'worker'. */
   by: string;
   at: Date;
-  /** This change created the record (version 1, a new report or note). */
+  /** This change created the record (version 1 or a new report). */
   create: boolean;
   /** What a record's row says; file events: 'Pushed' or 'Edited'. */
   action: string;
@@ -53,10 +53,10 @@ export type ActivityEvent = {
 export type ActivityChild = { id: string; path: string; ref: string };
 
 export type ActivityItem = {
-  type: 'file' | 'report' | 'thought' | 'note';
+  type: 'file' | 'report' | 'thought';
   action: string;
   ref: string;
-  /** The record to open: the file (the newest of a batch), report, thought or note. */
+  /** The record to open: the file (the newest of a batch), report or thought. */
   id: string;
   title: string;
   project: string | null;
@@ -233,7 +233,7 @@ function recordRow(group: ActivityEvent[]): ActivityItem {
   if (last.kind === 'transcript') {
     return { type: 'report', ...base, ref: refOf(last.recordId), id: last.reportId!, attachment_id: last.recordId };
   }
-  return { type: last.kind as 'report' | 'thought' | 'note', ...base, ref: refOf(last.recordId), id: last.recordId };
+  return { type: last.kind as 'report' | 'thought', ...base, ref: refOf(last.recordId), id: last.recordId };
 }
 
 /** Changes of one record by one author within an hour of the group's first change make one row. */
@@ -282,7 +282,7 @@ export async function collect(db: Db, from: Date, to: Date, type: ActivityType |
   const want = (t: ActivityType) => !type || type === t;
   const inWindow = (c: AnyPgColumn) => and(gte(c, from), lt(c, to));
   const none: Promise<never[]> = Promise.resolve([]);
-  const [files, fileRevisions, reportRows, transcripts, thoughtRows, thoughtVersions, noteRows, apiConnections] = await Promise.all([
+  const [files, fileRevisions, reportRows, transcripts, thoughtRows, thoughtVersions, apiConnections] = await Promise.all([
     want('files')
       ? db
           .select({
@@ -347,12 +347,6 @@ export async function collect(db: Db, from: Date, to: Date, type: ActivityType |
           .innerJoin(thoughts, eq(thoughts.id, thoughtRevisions.thoughtId))
           .where(and(eq(thoughts.archived, false), inWindow(thoughtRevisions.createdAt)))
       : none,
-    want('notes')
-      ? db
-          .select({ id: notes.id, title: notes.title, project: notes.projectId, createdAt: notes.createdAt, updatedAt: notes.updatedAt })
-          .from(notes)
-          .where(or(inWindow(notes.createdAt), inWindow(notes.updatedAt)))
-      : none,
     want('files')
       ? db.selectDistinct({ name: oauthConnections.name }).from(oauthConnections).where(eq(oauthConnections.resource, 'api'))
       : none,
@@ -397,21 +391,12 @@ export async function collect(db: Db, from: Date, to: Date, type: ActivityType |
       model: t.model,
     });
   }
-  // Notes have no author column: only the UI writes them.
-  for (const n of noteRows) {
-    if (inside(n.createdAt)) {
-      events.push({ kind: 'note', recordId: n.id, title: n.title, project: n.project, by: HUMAN, at: n.createdAt, create: true, action: 'New note' });
-    }
-    if (n.updatedAt.getTime() > n.createdAt.getTime() && inside(n.updatedAt)) {
-      events.push({ kind: 'note', recordId: n.id, title: n.title, project: n.project, by: HUMAN, at: n.updatedAt, create: false, action: 'Edited note' });
-    }
-  }
   return events;
 }
 
 /**
  * The time of the newest change of the asked type before `before`, in ms, or null when nothing is older. The newest
- * older change, not the oldest of a record, because a report or note changed before `before` shows at that change.
+ * older change, not the oldest of a record, because a report changed before `before` shows at that change.
  * One statement, one connection.
  */
 async function newestBefore(db: Db, before: Date, type: ActivityType | undefined): Promise<number | null> {
@@ -447,14 +432,6 @@ async function newestBefore(db: Db, before: Date, type: ActivityType | undefined
         .from(thoughtRevisions)
         .innerJoin(thoughts, eq(thoughts.id, thoughtRevisions.thoughtId))
         .where(and(eq(thoughts.archived, false), lt(thoughtRevisions.createdAt, before))),
-    );
-  }
-  if (want('notes')) {
-    add(
-      db
-        .select({ m: sql`max(case when ${notes.updatedAt} < ${iso}::timestamptz then ${notes.updatedAt} else ${notes.createdAt} end)` })
-        .from(notes)
-        .where(lt(notes.createdAt, before)),
     );
   }
   if (!newest.length) return null;
@@ -537,7 +514,7 @@ export const BAR_DAYS = 14;
 
 /**
  * Changes per project and local day over the last 14 days, oldest first, today last: file versions, report changes and
- * transcripts, counted as events (not merged rows). Thoughts and notes don't count; neither do deleted files.
+ * transcripts, counted as events (not merged rows). Thoughts don't count; neither do deleted files.
  */
 export async function projectActivity(db: Db, now: Date, tz: string): Promise<Map<string, number[]>> {
   const today = localDate(now, tz);

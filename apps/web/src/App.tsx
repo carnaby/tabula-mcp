@@ -8,8 +8,6 @@ import { HomePage } from './pages/HomePage';
 import { InboxPage } from './pages/InboxPage';
 import { MessagePage } from './pages/MessagePage';
 import { NewProjectDialog } from './pages/NewProjectDialog';
-import { NoteEditorPage } from './pages/NoteEditorPage';
-import { NotesPage } from './pages/NotesPage';
 import { ProjectPage } from './pages/ProjectPage';
 import { ReportPage } from './pages/ReportPage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -26,8 +24,6 @@ function title(route: Route, projects: Project[] | undefined): string {
     case 'home': return 'Home';
     case 'thoughts': return 'Thoughts';
     case 'thought': return route.id === 'new' ? 'New thought' : 'Thought';
-    case 'notes': return 'Notes';
-    case 'note': return route.id === 'new' ? 'New note' : 'Note';
     case 'global': return 'Global';
     case 'search': return 'Search';
     case 'reports': return 'Reports';
@@ -98,8 +94,6 @@ function Page({ route, projects }: { route: Route; projects: Project[] | undefin
     case 'home': return <HomePage projects={projects} />;
     case 'thoughts': return <ThoughtsPage />;
     case 'thought': return <ThoughtEditorPage id={route.id} from={route.from} />;
-    case 'notes': return <NotesPage />;
-    case 'note': return <NoteEditorPage id={route.id} from={route.from} />;
     case 'global': return <GlobalPage tab={route.tab} memory={route.memory} projects={projects} />;
     case 'search': return <SearchPage q={route.q} projects={projects} />;
     case 'reports': return <ReportsPage projects={projects} />;

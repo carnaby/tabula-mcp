@@ -47,7 +47,7 @@ export function isNulRefusal(e: unknown): boolean {
 }
 
 /**
- * Fields of database errors that hold the values of a query (transcript text, file contents, note bodies). `where`
+ * Fields of database errors that hold the values of a query (transcript text, file contents, thought bodies). `where`
  * is Postgres's context, which quotes the start of a refused jsonb value.
  */
 const VALUE_FIELDS = new Set(['params', 'parameters', 'args', 'detail', 'where']);

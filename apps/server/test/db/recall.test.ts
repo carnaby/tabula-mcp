@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { deleteFile, putFile, setStatePaths } from '../../src/domain/files.js';
 import { createMemory, deprecateMemory } from '../../src/domain/memories.js';
-import { createNote } from '../../src/domain/notes.js';
+import { createThought, HUMAN } from '../../src/domain/thoughts.js';
 import { recall, recallDigests } from '../../src/domain/recall.js';
 import { seedProject, useTestDb } from '../helpers.js';
 
@@ -12,14 +12,14 @@ const file = (projectId: string, path: string, content: string) =>
   putFile(db, projectId, { path, content, baseSha256: null }, 'cli');
 
 describe('recall', () => {
-  it('has the global rules, the project state and the files — never project memories, notes or other projects', async () => {
+  it('has the global rules, the project state and the files — never project memories, thoughts or other projects', async () => {
     await seedProject(db, 'alpha');
     await seedProject(db, 'beta');
     await rule('global', 'Global rule');
     await rule('alpha', 'Alpha project memory');
     const old = await rule('global', 'Deprecated rule');
     await deprecateMemory(db, old.id, 'obsolete');
-    await createNote(db, { title: 'Private note', body: 'secret plans', pinned: true });
+    await createThought(db, { title: 'Private thought', body: 'secret plans', pinned: true }, HUMAN);
     await file('alpha', 'docs/handoff/state.md', 'Next: ship it');
     await file('alpha', 'docs/plan.md', 'plan');
     await file('alpha', 'docs/gone.md', 'gone');
@@ -32,7 +32,7 @@ describe('recall', () => {
     expect(d.text).toContain('- Global rule (#');
     expect(d.text).toMatch(/## Project state\n### docs\/handoff\/state\.md \(\d{4}-\d{2}-\d{2}\)\nNext: ship it/);
     expect(d.text).toMatch(/^docs\/ — plan\.md \(\d{2}-\d{2}, 4 B\)$/m);
-    for (const absent of ['Alpha project memory', 'Deprecated rule', 'Private note', 'secret plans', 'beta.md', 'gone.md']) {
+    for (const absent of ['Alpha project memory', 'Deprecated rule', 'Private thought', 'secret plans', 'beta.md', 'gone.md']) {
       expect(d.text).not.toContain(absent);
     }
 

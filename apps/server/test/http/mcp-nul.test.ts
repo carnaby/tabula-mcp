@@ -48,7 +48,7 @@ describe('a NUL character', () => {
     ['read_file', { project: 'alpha', path: bad }],
     ['write_file', { project: bad, path: 'docs/a.md', content: 'x', model: 'claude-opus-5-5' }],
     ['delete_file', { project: bad, path: 'docs/a.md', base_sha256: sha, model: 'claude-opus-5-5' }],
-    ['find_notes', { tag: bad }],
+    ['find_thoughts', { tag: bad }],
     ['list_reports', { project: bad }],
     ['create_report', { project: bad, title: 't', model: 'claude-opus-5-5' }],
   ])('in %s %j is a 400, not a server error', async (name, args) => {
@@ -80,7 +80,7 @@ describe('a NUL character', () => {
     logs.length = 0;
     expect(await tool('search', { query: `"hiddenword${bad}"` })).toEqual({ text: `400: ${NUL_REFUSED}`, isError: true });
     const { value: api } = await issueTestAccessToken(db, { resource: 'api' });
-    const res = await app.inject({ method: 'GET', url: '/api/notes?tag=hiddenword%00b', headers: { authorization: `Bearer ${api}` } });
+    const res = await app.inject({ method: 'GET', url: '/api/thoughts?tag=hiddenword%00b', headers: { authorization: `Bearer ${api}` } });
     expect(res.statusCode).toBe(400);
     const warned = logs.map((l) => JSON.parse(l) as { level: number; msg: string }).filter((l) => l.level === 40);
     expect(warned.map((l) => l.msg)).toEqual([NUL_REFUSED, NUL_REFUSED]);

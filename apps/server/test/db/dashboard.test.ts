@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { refOf } from '@tabula/shared/refs';
 import { describe, expect, it } from 'vitest';
 import {
-  notes, projectFileRevisions, projectFiles, reportAttachments, reportJobs, reports, reportTranscripts, thoughts,
+  projectFileRevisions, projectFiles, reportAttachments, reportJobs, reports, reportTranscripts, thoughts,
 } from '../../src/db/schema.js';
 import { dashboard, LARGE_FILE_BYTES } from '../../src/domain/dashboard.js';
 import { deleteFile, putFile, setStatePaths } from '../../src/domain/files.js';
@@ -362,12 +362,11 @@ describe('dashboard: activity bars', () => {
     expect([utc[13], utc[12]]).toEqual([1, 2]);
   });
 
-  it('does not count a deleted file with its versions, a report without a project, thoughts or notes', async () => {
+  it('does not count a deleted file with its versions, a report without a project or thoughts', async () => {
     await seedProject(db, 'alpha');
     const gone = await fileAt('alpha', 'docs/gone.md', '2026-11-10T09:00:00Z', { deleted: true, version: 2 });
     await db.insert(projectFileRevisions).values({ fileId: gone.id, version: 1, content: 'x', sha256: 'x', size: 1, updatedBy: 'cli', createdAt: at('2026-11-10T08:00:00Z') });
     await report({ title: 'Meeting', project: null, created: at('2026-11-10T09:00:00Z') });
-    await db.insert(notes).values({ projectId: 'alpha', title: 'Note', createdAt: at('2026-11-10T09:00:00Z'), updatedAt: at('2026-11-10T09:00:00Z') });
     await db.insert(thoughts).values({ title: 'Idea', source: 'human', editedBy: 'human', createdAt: at('2026-11-10T09:00:00Z'), updatedAt: at('2026-11-10T09:00:00Z') });
     expect(await activity('alpha')).toEqual(Array(14).fill(0));
   });

@@ -82,13 +82,13 @@ describe('activity rows', () => {
   });
 
   it('merges the changes of one record by one author within an hour of the first', () => {
-    const note = (minutes: number, by = 'human'): ActivityEvent => ({
-      kind: 'note', recordId: ID(1), title: 'Note', project: null, by, at: at(minutes), create: false, action: 'Edited note',
+    const edit = (minutes: number, by = 'human'): ActivityEvent => ({
+      kind: 'thought', recordId: ID(1), title: 'Idea', project: null, by, at: at(minutes), create: false, action: 'Edited thought',
     });
-    expect(rows([note(0), note(30), note(60), note(61), note(20, 'claude-code')])).toEqual([
-      ['Edited note', 'human', '09:01'],
-      ['Edited note', 'human', '09:00'],
-      ['Edited note', 'claude-code', '08:20'],
+    expect(rows([edit(0), edit(30), edit(60), edit(61), edit(20, 'claude-code')])).toEqual([
+      ['Edited thought', 'human', '09:01'],
+      ['Edited thought', 'human', '09:00'],
+      ['Edited thought', 'claude-code', '08:20'],
     ]);
   });
 

@@ -13,7 +13,6 @@ import { Alert, Badge, EmptyState, Icon, type IconName, SearchInput, Skeleton, u
 const TYPE: Record<RecordType, { icon: IconName; label: string }> = {
   report: { icon: 'inbox', label: 'Report' },
   memory: { icon: 'layers', label: 'Memory' },
-  note: { icon: 'pencil', label: 'Note' },
   thought: { icon: 'lightbulb', label: 'Thought' },
   file: { icon: 'fileText', label: 'File' },
   attachment: { icon: 'paperclip', label: 'Attachment' },
@@ -81,7 +80,7 @@ export function SearchPage({ q: initialQ, projects }: { q: string; projects: Pro
   const input = useRef<HTMLInputElement>(null);
   const [dialog, setDialog] = useState<MemoryDialogState>(null);
   const notify = useToast();
-  const hits = useQuery((s) => (dq && !asRef ? api.search(dq, s) : Promise.resolve([])), [dq], { topics: ['memories', 'notes', 'thoughts', 'files'] });
+  const hits = useQuery((s) => (dq && !asRef ? api.search(dq, s) : Promise.resolve([])), [dq], { topics: ['memories', 'thoughts', 'files'] });
   // What the last reference that did not open by itself led to, kept with that reference: while the next one resolves, it is not shown.
   const [refResult, setRefResult] = useState<{ ref: string; target?: RefTarget; error?: Error } | null>(null);
 
@@ -112,7 +111,6 @@ export function SearchPage({ q: initialQ, projects }: { q: string; projects: Pro
     if (h.type === 'file') return navigate(href.file(h.project!, h.title, from));
     if (h.type === 'thought') return navigate(href.thought(h.id, from));
     if (h.type === 'report') return navigate(href.report(h.id, undefined, from));
-    if (h.type === 'note') return navigate(href.note(h.id, from));
     try {
       setDialog({ mode: 'edit', memory: await api.memory(h.id) });
     } catch (e) {
@@ -124,8 +122,8 @@ export function SearchPage({ q: initialQ, projects }: { q: string; projects: Pro
     <main className="content content--wide">
       <PageHeader
         title="Search"
-        description="Rules, files, reports, notes and thoughts."
-        more="Global rules, project files, reports, notes and thoughts at once. Words match as prefixes: “drizz pri” finds “Drizzle over Prisma”. Paste a reference (tabula:d86d86e7) to open its record; a shorter one (tabula:d86d) shows what it matches. tabula:<slug> opens a playbook."
+        description="Rules, files, reports and thoughts."
+        more="Global rules, project files, reports and thoughts at once. Words match as prefixes: “drizz pri” finds “Drizzle over Prisma”. Paste a reference (tabula:d86d86e7) to open its record; a shorter one (tabula:d86d) shows what it matches. tabula:<slug> opens a playbook."
       />
       <div className="search-hero">
         <SearchInput ref={input} value={q} onChange={setQ} placeholder="Search everything" />

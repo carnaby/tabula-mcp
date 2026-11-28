@@ -5,15 +5,13 @@ import { DomainError, notFound } from './errors.js';
 import { getFileById, type ProjectFile } from './files.js';
 import { parseIdRef, shortIds } from './ids.js';
 import { getMemory, type Memory } from './memories.js';
-import { getNote, type Note } from './notes.js';
 import { type Attachment, getAttachment, getReport, type Report } from './reports.js';
 import { getThought, getThoughtBySlug, type Thought } from './thoughts.js';
 
-export type RecordType = 'memory' | 'note' | 'thought' | 'report' | 'file' | 'attachment';
+export type RecordType = 'memory' | 'thought' | 'report' | 'file' | 'attachment';
 
 export type ResolvedRecord =
   | { type: 'memory'; record: Memory }
-  | { type: 'note'; record: Note }
   | { type: 'thought'; record: Thought }
   | { type: 'report'; record: Report }
   | { type: 'file'; record: ProjectFile }
@@ -48,8 +46,6 @@ export type RefTarget = {
 async function byId(db: Db, id: string): Promise<ResolvedRecord | undefined> {
   const m = await getMemory(db, id);
   if (m) return { type: 'memory', record: m };
-  const n = await getNote(db, id);
-  if (n) return { type: 'note', record: n };
   const t = await getThought(db, id);
   if (t) return { type: 'thought', record: t };
   const r = await getReport(db, id);
@@ -72,7 +68,6 @@ export async function recordCandidates(db: Db, prefix: string, legacy: boolean):
       UNION ALL (SELECT id::text, 'attachment', file_name FROM report_attachments WHERE ${match} ORDER BY id LIMIT 6)`;
   const rows = await db.execute<{ id: string; type: RecordType; title: string }>(sql`
     (SELECT id::text AS id, 'memory' AS type, title FROM memories WHERE ${match} ORDER BY id LIMIT 6)
-    UNION ALL (SELECT id::text, 'note', title FROM notes WHERE ${match} ORDER BY id LIMIT 6)
     UNION ALL (SELECT id::text, 'thought', title FROM thoughts WHERE ${match} ORDER BY id LIMIT 6)
     UNION ALL (SELECT id::text, 'report', title FROM reports WHERE ${match} ORDER BY id LIMIT 6)
     ${filesAndAttachments}`);
@@ -131,8 +126,6 @@ export function refTarget(r: ResolvedRecord): RefTarget {
   switch (r.type) {
     case 'memory':
       return { ...base, project: r.record.projectId, title: r.record.title, kind: r.record.kind, status: r.record.status };
-    case 'note':
-      return { ...base, project: r.record.projectId, title: r.record.title };
     case 'thought':
       return { ...base, project: null, title: r.record.title, status: r.record.archived ? 'archived' : 'active' };
     case 'report':

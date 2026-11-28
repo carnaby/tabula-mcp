@@ -29,7 +29,7 @@ try {
     console.log('\nDry run: nothing changed. Re-run with --apply (and --archive-global=<uuid,uuid,…> for the confirmed global records).');
   } else {
     const r = await applyRepurpose(db, plan);
-    console.log(`\nApplied: ${r.archived} memories archived, ${r.movedNotes} notes moved into the notebook.`);
+    console.log(`\nApplied: ${r.archived} memories archived.`);
   }
 } catch (e) {
   console.error((e as Error).message);

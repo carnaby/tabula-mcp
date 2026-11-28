@@ -7,7 +7,6 @@ import type { Config } from '../config.js';
 import type { Db } from '../db/client.js';
 import { DomainError } from '../domain/errors.js';
 import { createMessage, findMessageByRef, listMessageHeaders, MESSAGE_STATUSES, MESSAGE_TYPES, type Message, messageSummaryView, WAITING_ON } from '../domain/messages.js';
-import { createNote } from '../domain/notes.js';
 import { listProjects, requireProject } from '../domain/projects.js';
 import { createReport } from '../domain/reports.js';
 import { createThought } from '../domain/thoughts.js';
@@ -75,7 +74,6 @@ const messageBody = z.strictObject({
 
 const tags = z.array(z.string()).optional();
 const thoughtBody = z.strictObject({ title: z.string(), body: z.string(), tags, model: z.string().optional() });
-const noteBody = z.strictObject({ title: z.string(), body: z.string(), tags, project: z.string().optional() });
 const reportBody = z.strictObject({ title: z.string().optional(), body: z.string().optional(), project: z.string().optional(), model: z.string().optional() });
 /** The identifiers every new record is answered with. */
 const ids = (id: string): Created => ({ status: 201, body: { id, ref: refOf(id) } });
@@ -194,13 +192,6 @@ export const appApiRoutes: FastifyPluginAsync<AppApiDeps> = async (app, deps) =>
   created(app, '/v1/thoughts', async (req) => {
     const b = parseBody(thoughtBody, req.body);
     return ids((await createThought(db, { title: b.title, body: b.body, tags: b.tags }, editorOf(req, b.model))).id);
-  });
-
-  // Notes carry no author: they are always the owner's (spec §4).
-  created(app, '/v1/notes', async (req) => {
-    const b = parseBody(noteBody, req.body);
-    const projectId = b.project === undefined ? null : await requireAppProject(db, b.project, 'project');
-    return ids((await createNote(db, { projectId, title: b.title, body: b.body, tags: b.tags })).id);
   });
 
   created(app, '/v1/reports', async (req) => {

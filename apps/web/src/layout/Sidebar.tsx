@@ -56,7 +56,6 @@ export function Sidebar({
         <NavItem to={href.home()} icon="home" label="Home" active={section.name === 'home'} />
 
         <div className="nav-section">Notebook</div>
-        <NavItem to={href.notes()} icon="fileText" label="Notes" active={section.name === 'notes' || section.name === 'note'} />
         <NavItem to={href.thoughts()} icon="lightbulb" label="Thoughts" active={section.name === 'thoughts' || section.name === 'thought'} />
         <NavItem to={href.reports()} icon="inbox" label="Reports" count={openReports || undefined} active={section.name === 'reports' || section.name === 'report'} />
 

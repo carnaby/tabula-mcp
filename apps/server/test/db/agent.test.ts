@@ -1,13 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
-  agentDeleteFile, agentDeprecate, agentFindNotes, agentFindThoughts, agentGet, agentListFiles, agentReadFile, agentRecall, agentRemember, agentSaveThought,
+  agentDeleteFile, agentDeprecate, agentFindThoughts, agentGet, agentListFiles, agentReadFile, agentRecall, agentRemember, agentSaveThought,
   agentSearch, agentUpdateThought, agentWriteFile, playbookNote, type AgentBlock, type AgentContext, GLOBAL_ONLY, READ_CHUNK,
 } from '../../src/agent/operations.js';
 import { memories, thoughts } from '../../src/db/schema.js';
 import { AGENT_READ_ONLY } from '../../src/domain/errors.js';
 import { deleteFile, getFile, listFiles, putFile, setStatePaths } from '../../src/domain/files.js';
 import { createMemory, getMemory, pageMemories } from '../../src/domain/memories.js';
-import { createNote } from '../../src/domain/notes.js';
 import { setSyncConfig } from '../../src/domain/sync-config.js';
 import { createThought, getThought, HUMAN } from '../../src/domain/thoughts.js';
 import { refOf } from '@tabula/shared/refs';
@@ -92,28 +91,22 @@ describe('agent operations', () => {
     expect(await agentFindThoughts(ctx, { limit: 2, offset: 6 })).toEqual([]);
   });
 
-  it('update_thought rejects a memory or note id', async () => {
+  it('update_thought rejects a memory id', async () => {
     const m = await agentRemember(ctx, input);
     await expect(agentUpdateThought(ctx, { id: m.id, append: 'x' })).rejects.toMatchObject({ code: 'bad_request' });
-    const n = await createNote(db, { title: 'Note' });
-    await expect(agentUpdateThought(ctx, { id: n.id, append: 'x' })).rejects.toMatchObject({ code: 'bad_request' });
   });
 
-  it('remember cannot supersede human records or notes', async () => {
+  it('remember cannot supersede human records', async () => {
     const h = await human();
     await expect(agentRemember(ctx, { ...input, supersedes_id: h.id })).rejects.toMatchObject({
       code: 'forbidden', message: AGENT_READ_ONLY,
     });
-    const n = await createNote(db, { title: 'Note' });
-    await expect(agentRemember(ctx, { ...input, supersedes_id: n.id })).rejects.toMatchObject({ code: 'forbidden' });
     expect((await pageMemories(db, { status: 'all' })).items).toHaveLength(1);
   });
 
-  it('deprecate enforces read-only human records and notes, and is idempotent', async () => {
+  it('deprecate enforces read-only human records, and is idempotent', async () => {
     const h = await human();
     await expect(agentDeprecate(ctx, { id: h.id, reason: 'x' })).rejects.toMatchObject({ code: 'forbidden', status: 403 });
-    const n = await createNote(db, { title: 'Note' });
-    await expect(agentDeprecate(ctx, { id: n.id, reason: 'x' })).rejects.toMatchObject({ code: 'forbidden' });
     const { id } = await agentRemember(ctx, input);
     expect(await agentDeprecate(ctx, { id, reason: 'changed' })).toEqual({ ok: true });
     expect(await agentDeprecate(ctx, { id, reason: 'again' })).toEqual({ ok: true });
@@ -126,9 +119,6 @@ describe('agent operations', () => {
     expect(await viewOf(refOf(id))).toMatchObject({
       type: 'memory', ref: refOf(id), id, project: 'global', body: 'Setup lives there.', tags: ['ci'], agent_label: 'claude-code',
     });
-    const n = await createNote(db, { projectId: 'demo', title: 'Arch', body: 'Long body' });
-    expect(textOf((await agentGet(ctx, n.id))[0]!)).toBe(`${refOf(n.id)} · note · project demo · Arch`);
-    expect(await viewOf(n.id)).toMatchObject({ type: 'note', ref: refOf(n.id), project: 'demo', body: 'Long body', pinned: false });
   });
 
   it('get shows a file like read_file: a long one in part with the offset, a deleted one with its last content', async () => {
@@ -223,11 +213,6 @@ describe('agent operations', () => {
       path: 'docs/handoff/state.md', deleted: true,
     });
     expect(await agentListFiles(ctx, 'demo')).toEqual([]);
-  });
-
-  it('finds notebook notes', async () => {
-    const n = await createNote(db, { title: 'Suno prompts', body: 'short stingers' });
-    expect(await agentFindNotes(ctx, { query: 'stinger' })).toMatchObject([{ id: n.id, title: 'Suno prompts' }]);
   });
 
   it('get opens a playbook by tabula:<slug> or by its reference with the playbook header; a thought without a slug is unchanged', async () => {

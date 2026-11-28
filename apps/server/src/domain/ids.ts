@@ -4,8 +4,9 @@ import { badRequest } from './errors.js';
 /**
  * A record id as agents and the UI pass it; `prefix` is hex without dashes (dashes and letter case never matter).
  * `tabula:` references and full uuids reach every record type. The older short form (`#a1f3` or bare hex of fewer
- * than 8 characters) is `legacy`: it keeps the scope it had when only rules, notes, thoughts and reports had ids, so a rule's short id
- * from recall cannot turn ambiguous because a file or an attachment id starts with the same characters.
+ * than 8 characters) is `legacy`: it keeps the scope it had when only rules, notes (now thoughts), thoughts and
+ * reports had ids, so a rule's short id from recall cannot turn ambiguous because a file or an attachment id starts
+ * with the same characters.
  */
 export type IdRef = { kind: 'full'; id: string } | { kind: 'prefix'; prefix: string; legacy: boolean };
 

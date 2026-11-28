@@ -8,7 +8,6 @@ import {
 import { isRecording, type PendingState, type TranscriptState, transcriptStates } from '../domain/jobs.js';
 import { createMemory, deprecateMemory, type Memory } from '../domain/memories.js';
 import { findMessageByRef } from '../domain/messages.js';
-import { findNotes, type Note, type NoteHit } from '../domain/notes.js';
 import { listProjects, type ProjectSummary } from '../domain/projects.js';
 import { recall } from '../domain/recall.js';
 import { nameSpeakersAsAgent, speakerView } from '../domain/speakers.js';
@@ -69,20 +68,6 @@ const memoryView = (m: Memory) => ({
   updated_at: m.updatedAt.toISOString(),
 });
 
-const noteView = (n: Note) => ({
-  type: 'note' as const,
-  ref: refOf(n.id),
-  id: n.id,
-  project: n.projectId,
-  title: n.title,
-  summary: n.summary,
-  body: n.body,
-  tags: n.tags,
-  pinned: n.pinned,
-  created_at: n.createdAt.toISOString(),
-  updated_at: n.updatedAt.toISOString(),
-});
-
 const thoughtView = (t: Thought) => ({
   type: 'thought' as const,
   ref: refOf(t.id),
@@ -101,7 +86,6 @@ const thoughtView = (t: Thought) => ({
 });
 
 export type MemoryView = ReturnType<typeof memoryView>;
-export type NoteView = ReturnType<typeof noteView>;
 export type ThoughtView = ReturnType<typeof thoughtView>;
 export type AgentFile = {
   path: string; ref: string; size: number; version: number; sha256: string; state: boolean; updated_at: string; updated_by: string;
@@ -126,8 +110,6 @@ function describeRecord(r: ResolvedRecord): { what: string; inactive?: string } 
         what: `${r.record.projectId === 'global' ? 'global ' : ''}${r.record.kind}`,
         inactive: r.record.status === 'deprecated' ? 'deprecated' : undefined,
       };
-    case 'note':
-      return { what: 'note' };
     case 'thought':
       return { what: r.record.slug ? `thought (playbook tabula:${r.record.slug})` : 'thought', inactive: r.record.archived ? 'archived' : undefined };
     case 'report':
@@ -232,7 +214,7 @@ async function requireAgentWritable(db: Db, id: string): Promise<Memory> {
   if (r.type === 'file' || r.type === 'attachment') {
     throw badRequest(`${r.record.id} is a ${r.type === 'file' ? 'project file' : 'report attachment'}, not a memory`);
   }
-  if (r.type === 'note' || r.record.source === 'human') throw forbidden(AGENT_READ_ONLY);
+  if (r.record.source === 'human') throw forbidden(AGENT_READ_ONLY);
   if (r.record.projectId !== 'global') throw badRequest(GLOBAL_ONLY);
   return r.record;
 }
@@ -265,8 +247,6 @@ ${playbookNote(r.record.slug)}` : recordHeadline(r),
   switch (r.type) {
     case 'memory':
       return [head, jsonBlock(memoryView(r.record))];
-    case 'note':
-      return [head, jsonBlock(noteView(r.record))];
     case 'thought':
       return [head, jsonBlock(thoughtView(r.record))];
     case 'report':
@@ -343,11 +323,6 @@ export async function agentWriteFile(
 export const agentDeleteFile = (
   ctx: AgentContext, input: { project: string; path: string; base_sha256: string },
 ): Promise<{ path: string; deleted: true }> => deleteSyncedFile(ctx.db, input.project, { path: input.path, baseSha256: input.base_sha256 });
-
-export const agentFindNotes = async (
-  ctx: AgentContext,
-  p: { query?: string; tag?: string; limit?: number },
-): Promise<Array<NoteHit & { ref: string }>> => (await findNotes(ctx.db, p)).map((h) => ({ ref: refOf(h.id), ...h }));
 
 const agentEditor = (ctx: AgentContext) => ({ source: 'agent' as const, label: ctx.agentLabel, model: ctx.model ?? null });
 

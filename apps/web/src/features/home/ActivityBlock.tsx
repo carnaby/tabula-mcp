@@ -15,14 +15,13 @@ const FILTERS: { value: Filter; label: string }[] = [
   { value: 'files', label: 'Files' },
   { value: 'reports', label: 'Reports' },
   { value: 'thoughts', label: 'Thoughts' },
-  { value: 'notes', label: 'Notes' },
 ];
 /** One Show more goes through at most this many pages (about half a year) when they are empty. */
 const MAX_PAGES_PER_CLICK = 12;
 
 function iconOf(it: ActivityItem): IconName {
   if (it.type === 'report') return it.attachment_id ? 'mic' : 'inbox';
-  return it.type === 'file' ? 'layers' : it.type === 'thought' ? 'lightbulb' : 'fileText';
+  return it.type === 'file' ? 'layers' : 'lightbulb';
 }
 
 /** Where a row leads; editors get Home as their way back. */
@@ -32,7 +31,6 @@ function targetOf(it: ActivityItem): string {
     case 'file': return href.file(it.project ?? '', it.path ?? it.title, home);
     case 'report': return it.attachment_id ? href.attachment(it.id, it.attachment_id, home) : href.report(it.id, undefined, home);
     case 'thought': return href.thought(it.id, home);
-    case 'note': return href.note(it.id, home);
   }
 }
 
@@ -81,7 +79,7 @@ export function ActivityBlock({ projects }: { projects: Project[] | undefined })
   const [older, setOlder] = useState<{ filter: Filter; pages: ActivityPage[]; boundary: string | null }>({ filter: 'all', pages: [], boundary: null });
   const after = older.filter === filter ? older.boundary : null;
   const first = useQuery((s) => api.activity({ type, tz: TZ, after: after ?? undefined }, s), [type, after], {
-    topics: ['reports', 'files', 'notes', 'thoughts'],
+    topics: ['reports', 'files', 'thoughts'],
   });
   useInterval(first.reload, REFRESH_MS);
   const [loadingMore, setLoadingMore] = useState(false);

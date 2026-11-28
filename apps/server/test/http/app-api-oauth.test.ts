@@ -48,7 +48,7 @@ describe('the OAuth resource app', () => {
       method: 'GET', url: `/oauth/authorize?${authorizeQuery(clientId, newPkce(), APP_QUERY)}`, headers: { cookie: await signedInCookie(db) },
     });
     expect(page.statusCode).toBe(200);
-    expect(page.body).toContain('App API: send messages to projects, save thoughts, notes and reports');
+    expect(page.body).toContain('App API: send messages to projects, save thoughts and reports');
   });
 
   it('issues tokens bound to /app-api that refresh for it and open nothing else', async () => {

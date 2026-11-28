@@ -26,7 +26,7 @@ export type ConsentView = {
 const ACCESS: Record<ResourceKind, string> = {
   mcp: 'MCP (all Tabula tools)',
   api: 'REST API (tabula CLI)',
-  app: 'App API: send messages to projects, save thoughts, notes and reports',
+  app: 'App API: send messages to projects, save thoughts and reports',
 };
 /** What a scope on top of the resource's own adds, as the owner reads it. */
 const INBOX_READ_TEXT = 'Read the titles and status of Inbox messages in all projects (never their text)';

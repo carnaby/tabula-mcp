@@ -3,10 +3,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { reportAttachments, reports, reportTranscripts } from '../../src/db/schema.js';
 import { putFile } from '../../src/domain/files.js';
 import { createMemory, pageMemories } from '../../src/domain/memories.js';
-import { createNote, findNotes, pageNotes } from '../../src/domain/notes.js';
 import { pageReports } from '../../src/domain/reports.js';
 import { quickSearch, search } from '../../src/domain/search.js';
-import { createThought, findThoughts, HUMAN } from '../../src/domain/thoughts.js';
+import { createThought, findThoughts, HUMAN, pageThoughts } from '../../src/domain/thoughts.js';
 import { seedProject, useTestDb } from '../helpers.js';
 
 const db = useTestDb();
@@ -41,16 +40,10 @@ describe.each([
     expect((await quickSearch(db, { q: query })).map((h) => h.id)).toEqual([m.id]);
   });
 
-  it('finds a note', async () => {
-    const n = await createNote(db, { title: 'Návrh', body: `Nová ${stored} karta` });
-    expect((await findNotes(db, { query })).map((h) => h.id)).toEqual([n.id]);
-    expect((await pageNotes(db, { q: query })).items.map((x) => x.id)).toEqual([n.id]);
-    expect((await quickSearch(db, { q: query })).map((h) => h.id)).toEqual([n.id]);
-  });
-
   it('finds a thought', async () => {
     const t = await createThought(db, { title: 'Nápad', body: `Nová ${stored} karta` }, HUMAN);
     expect((await findThoughts(db, { query })).map((h) => h.id)).toEqual([t.id]);
+    expect((await pageThoughts(db, { q: query })).items.map((x) => x.id)).toEqual([t.id]);
     expect((await quickSearch(db, { q: query })).map((h) => h.id)).toEqual([t.id]);
   });
 

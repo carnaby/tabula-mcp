@@ -31,21 +31,6 @@ export type Memory = {
 };
 export type MemorySort = 'createdAt' | 'updatedAt' | 'title' | 'kind' | 'projectId' | 'status' | 'source';
 
-export type Note = {
-  id: string;
-  projectId: string | null;
-  title: string;
-  summary: string;
-  body: string;
-  tags: string[];
-  pinned: boolean;
-  createdAt: string;
-  updatedAt: string;
-  wordCount: number;
-  tokenEstimate: number;
-};
-export type NoteSort = 'updatedAt' | 'createdAt' | 'title' | 'pinned';
-
 export type Thought = {
   id: string;
   title: string;
@@ -77,7 +62,7 @@ export type ThoughtRevision = {
 
 export type SearchHit = {
   id: string;
-  type: 'memory' | 'note' | 'thought' | 'file' | 'report';
+  type: 'memory' | 'thought' | 'file' | 'report';
   project: string | null;
   kind: MemoryKind | null;
   title: string;
@@ -86,7 +71,7 @@ export type SearchHit = {
   updated_at: string;
 };
 
-export type RecordType = 'memory' | 'note' | 'thought' | 'report' | 'file' | 'attachment' | 'message';
+export type RecordType = 'memory' | 'thought' | 'report' | 'file' | 'attachment' | 'message';
 /** What a reference points at (GET /api/resolve/:ref). */
 export type RefTarget = {
   ref: string; type: RecordType; id: string; project: string | null; title: string;
@@ -256,15 +241,15 @@ export type Dashboard = {
   purge_after_hours: number;
 };
 
-export type ActivityType = 'files' | 'reports' | 'thoughts' | 'notes';
+export type ActivityType = 'files' | 'reports' | 'thoughts';
 export type ActivityChild = { id: string; path: string; ref: string };
 /** One row of the Home timeline (GET /api/activity). */
 export type ActivityItem = {
-  type: 'file' | 'report' | 'thought' | 'note';
-  /** "Pushed 12 files", "New report", "Triage written", "Transcribed", "Saved thought", "Edited note", … */
+  type: 'file' | 'report' | 'thought';
+  /** "Pushed 12 files", "New report", "Triage written", "Transcribed", "Saved thought", "Edited thought", … */
   action: string;
   ref: string;
-  /** The record to open: the file (the newest of a batch), report, thought or note. */
+  /** The record to open: the file (the newest of a batch), report, or thought. */
   id: string;
   title: string;
   project: string | null;

@@ -7,7 +7,7 @@ import { rejectNul, validateProjectSlug } from './validation.js';
 export type Project = typeof projects.$inferSelect;
 export type ProjectSummary = {
   id: string; name: string; description: string; memory_count: number; file_count: number;
-  /** The latest change in the project (ISO): created, a file written or deleted, a report changed or given a file, a note changed. */
+  /** The latest change in the project (ISO): created, a file written or deleted, or a report changed or given a file. */
   last_activity_at: string;
 };
 
@@ -24,8 +24,7 @@ export async function listProjects(db: Db): Promise<ProjectSummary[]> {
         p.created_at,
         (SELECT max(GREATEST(f.updated_at, f.deleted_at)) FROM project_files f WHERE f.project_id = p.id),
         (SELECT max(r.updated_at) FROM reports r WHERE r.project_id = p.id),
-        (SELECT max(a.created_at) FROM report_attachments a JOIN reports r ON r.id = a.report_id WHERE r.project_id = p.id),
-        (SELECT max(n.updated_at) FROM notes n WHERE n.project_id = p.id)
+        (SELECT max(a.created_at) FROM report_attachments a JOIN reports r ON r.id = a.report_id WHERE r.project_id = p.id)
       ) AS last_activity_at
     FROM projects p
     ORDER BY (p.id = 'global') DESC, last_activity_at DESC, p.id`);

@@ -339,6 +339,8 @@ Open `http://localhost:3000` and add your first passkey: the server log has a on
 
 Upgrading an existing deployment: set `TABULA_PUBLIC_URL` if it is missing, and delete `TABULA_TOKEN` and `TABULA_CONNECTOR_SECRET` from your `.env` (the bundled compose files no longer pass them on; the old token and the `/mcp/<secret>` address no longer work, and clients sign in through the browser).
 
+Upgrading from a version with Notes: Notes are gone and every note becomes a Thought with the same reference; a note's summary starts the thought's text and its project is dropped. A note with a title over 200 characters or a text over 50 000 characters stops the upgrade (the server does not start, and the log names `thoughts_title_len` or `thoughts_body_len`): shorten it in the previous version first. Back up the database before upgrading; going back to an older image needs that backup restored too.
+
 CI also publishes a ready-made image, `ghcr.io/carnaby/tabula:latest` (plus a `sha-<commit>` tag per build). [`deploy/`](deploy/) holds an example production stack that pulls it and a daily `pg_dump` backup script.
 
 For anything beyond localhost, put Tabula behind a reverse proxy that terminates TLS and bind the container to loopback: OAuth tokens and the session cookie travel in headers; without TLS anyone on the path can take them.

@@ -24,8 +24,15 @@ const NOTE_MAX = 2000;
 /** The DOM id of an attachment's card (or frame thumbnail), for #/reports/<id>?attachment=<id>. */
 export const attachmentDomId = (id: string) => `att-${id}`;
 
+/** What the report page needs to know about the open frame note: whether it has unsaved text, and a way to save it. */
+export type NoteHooks = {
+  /** Registers a frame note (its id, whether it has unsaved text, how to save it); returns the unregister function. */
+  register: (id: string, entry: NoteEntry) => () => void;
+};
+export type NoteEntry = { dirty: boolean; flush: () => Promise<void> };
+
 /** The user's note on a saved frame: saved on blur and on Ctrl/Cmd+Enter, when it changed. */
-function FrameNote({ frame, onSaved }: { frame: Attachment; onSaved: (f: Attachment) => void }) {
+function FrameNote({ frame, onSaved, register }: { frame: Attachment; onSaved: (f: Attachment) => void } & Partial<NoteHooks>) {
   const notify = useToast();
   const [draft, setDraft] = useState(frame.note ?? '');
   const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -35,6 +42,8 @@ function FrameNote({ frame, onSaved }: { frame: Attachment; onSaved: (f: Attachm
   const savedRef = useRef(frame.note ?? '');
   const inFlight = useRef(false);
   const pending = useRef(false);
+  // Unsaved text counts for the page's leave warning and Ctrl+S (state changes whenever a save ends).
+  const unsaved = draft.trim() !== savedRef.current;
   useEffect(() => {
     if (state !== 'saved') return;
     const h = window.setTimeout(() => setState('idle'), 2000);
@@ -68,6 +77,10 @@ function FrameNote({ frame, onSaved }: { frame: Attachment; onSaved: (f: Attachm
       await save();
     }
   };
+  // After a failed save the text stays: the next blur, Ctrl+Enter or page Ctrl+S sends it again (no automatic retry).
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  useEffect(() => register?.(frame.id, { dirty: unsaved, flush: () => saveRef.current() }), [register, frame.id, unsaved]);
   return (
     <div className="att__note">
       <div className="att__note-head">
@@ -94,8 +107,9 @@ function FrameNote({ frame, onSaved }: { frame: Attachment; onSaved: (f: Attachm
 }
 
 function VideoCard({
-  a, frames, worker, focus, closed, onFrame, onTranscript, onDelete, onDeleteFrame, onNote,
+  a, frames, worker, focus, closed, onFrame, onTranscript, onDelete, onDeleteFrame, onNote, noteHooks,
 }: {
+  noteHooks?: NoteHooks;
   closed?: boolean;
   a: Attachment;
   frames: Attachment[];
@@ -196,7 +210,7 @@ function VideoCard({
           ))}
         </div>
       )}
-      {selected && <FrameNote key={selected.id} frame={selected} onSaved={onNote} />}
+      {selected && <FrameNote key={selected.id} frame={selected} onSaved={onNote} register={noteHooks?.register} />}
       <Transcript a={a} worker={worker} onSeek={a.url ? onSeek : undefined} onChange={onTranscript} currentMs={t * 1000} playing={playing} />
     </figure>
   );
@@ -230,8 +244,10 @@ function AudioCard({
 }
 
 export function Attachments({
-  attachments, uploads, worker, onChanged, onDismissUpload, focus, closed,
+  attachments, uploads, worker, onChanged, onDismissUpload, focus, closed, noteHooks,
 }: {
+  /** Lets the page count an unsaved frame note and save it with Ctrl+S. */
+  noteHooks?: NoteHooks;
   attachments: Attachment[];
   uploads: Upload[];
   worker: WorkerStatus | undefined;
@@ -297,6 +313,7 @@ export function Attachments({
           onDelete={() => void remove(v)}
           onDeleteFrame={(f) => void remove(f)}
           onNote={(f) => onChanged((list) => list.map((x) => (x.id === f.id ? { ...x, note: f.note } : x)))}
+          noteHooks={noteHooks}
         />
       ))}
       {audios.map((x) => (

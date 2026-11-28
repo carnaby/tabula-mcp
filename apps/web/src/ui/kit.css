@@ -824,7 +824,7 @@ a.t-btn { text-decoration: none; }
 }
 .t-md hr { border: 0; border-top: 1px solid var(--border); margin: 1.5em 0; }
 .t-md table { border-collapse: collapse; display: block; overflow-x: auto; }
-.t-md th, .t-md td { border: 1px solid var(--border); padding: 6px 10px; }
+.t-md th, .t-md td { border: 1px solid var(--border); padding: 6px 10px; overflow-wrap: normal; }
 .t-md th { background: var(--surface-2); }
 .t-md img { max-width: 100%; border-radius: var(--radius); }
 .t-md input[type='checkbox'] { margin-right: 6px; }

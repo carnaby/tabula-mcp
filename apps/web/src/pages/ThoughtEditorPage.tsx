@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
 import { AuthorMeta, authorInfo, authorOf } from '../features/common';
 import { CopyRefButton } from '../features/CopyRefButton';
@@ -55,8 +55,12 @@ function Editor({ initial, from, back }: { initial: Thought | null; from?: strin
   const notify = useToast();
   const tags = useQuery((s) => api.thoughtTags(s), [], { refetchOnFocus: false });
 
-  const dirty = !same(draft, toDraft(base));
-  const dirtyRef = useUnsavedGuard(dirty);
+  const textDirty = !same(draft, toDraft(base));
+  // A typed but unsaved slug counts for the leave warning, the dot and the restore confirm, but not for the text save.
+  const [slugDirty, setSlugDirty] = useState(false);
+  const slugSaveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const guardDirty = textDirty || slugDirty;
+  const dirtyRef = useUnsavedGuard(guardDirty);
 
   const invalid = !draft.title.trim() || charCount(draft.title.trim()) > 200 || charCount(draft.body) > 50_000;
 
@@ -91,8 +95,8 @@ function Editor({ initial, from, back }: { initial: Thought | null; from?: strin
     };
   }, [base, adopt, notify]);
 
-  const save = async (force = false) => {
-    if (invalid || saving || (!dirty && base)) return;
+  const save = async (force = false): Promise<boolean> => {
+    if (invalid || saving || (!textDirty && base)) return false;
     setSaving(true);
     setError('');
     try {
@@ -103,12 +107,13 @@ function Editor({ initial, from, back }: { initial: Thought | null; from?: strin
         setBase(t);
         dirtyRef.current = false;
         window.location.replace(href.thought(t.id, from));
-        return;
+        return true;
       }
       const t = await api.updateThought(base.id, { ...draft, ...(force ? {} : { expectedVersion: base.version }) });
       adopt(t);
       invalidate('thoughts');
       notify('Saved');
+      return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         setConflict(true);
@@ -116,11 +121,18 @@ function Editor({ initial, from, back }: { initial: Thought | null; from?: strin
       } else {
         setError((e as Error).message);
       }
+      return false;
     } finally {
       setSaving(false);
     }
   };
-  useSaveShortcut(() => void save());
+  useSaveShortcut(() => {
+    void (async () => {
+      // The text saves only when it changed; a slug-only change never creates a text version.
+      if (textDirty && !(await save())) return;
+      if (slugDirty) await slugSaveRef.current?.();
+    })();
+  });
 
   const toggle = async (patch: { pinned?: boolean; archived?: boolean }, done: string) => {
     if (!base) return;
@@ -162,7 +174,7 @@ function Editor({ initial, from, back }: { initial: Thought | null; from?: strin
     <main className="content">
       <EditorBar
         back={back}
-        dirty={dirty}
+        dirty={guardDirty}
         meta={
           base ? (
             <AuthorMeta
@@ -185,7 +197,7 @@ function Editor({ initial, from, back }: { initial: Thought | null; from?: strin
             <IconButton icon="trash" label="Delete" onClick={remove} />
           </>
         )}
-        <SaveButton loading={saving} disabled={invalid || (!dirty && !!base)} onClick={() => void save()} />
+        <SaveButton loading={saving} disabled={invalid || (!textDirty && !!base)} onClick={() => void save()} />
       </EditorBar>
 
       {base?.archived && <Alert icon="archive">Archived. Restore it to bring it back to the lists.</Alert>}
@@ -223,7 +235,7 @@ function Editor({ initial, from, back }: { initial: Thought | null; from?: strin
         <Field label="Tags">
           {(fid) => <TagInput id={fid} value={draft.tags} onChange={(t) => setDraft({ ...draft, tags: t })} suggestions={tags.data?.map((t) => t.tag)} />}
         </Field>
-        {base && <SlugField slug={base.slug} onSave={saveSlug} />}
+        {base && <SlugField slug={base.slug} onSave={saveSlug} onDirty={setSlugDirty} saveRef={slugSaveRef} />}
         <MarkdownEditor
           id="thought-body"
           value={draft.body}
@@ -240,7 +252,7 @@ function Editor({ initial, from, back }: { initial: Thought | null; from?: strin
           open={history}
           onClose={() => setHistory(false)}
           onRestore={async (r) => {
-            if (dirty && !(await confirm({ title: 'Discard your edits?', message: 'Restoring replaces the text you are editing.', confirmLabel: 'Restore', danger: true }))) return;
+            if (guardDirty && !(await confirm({ title: 'Discard your edits?', message: 'Restoring replaces the text you are editing.', confirmLabel: 'Restore', danger: true }))) return;
             try {
               adopt(await api.restoreRevision(base.id, r.id));
               invalidate('thoughts');

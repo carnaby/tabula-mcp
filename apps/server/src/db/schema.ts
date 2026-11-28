@@ -585,7 +585,7 @@ export const appIdempotency = pgTable(
   {
     connectionId: uuid('connection_id').notNull().references(() => oauthConnections.id, { onDelete: 'cascade' }),
     key: text('key').notNull(),
-    /** SHA-256 of the method, the path and the raw body (an upload: its length, type and file name). */
+    /** SHA-256 of the method, the path with its query string and the raw body (an upload: its length, type and file name). */
     fingerprint: text('fingerprint').notNull(),
     state: idempotencyState('state').notNull(),
     responseStatus: integer('response_status'),

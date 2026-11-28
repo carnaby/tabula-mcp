@@ -90,7 +90,9 @@ export async function resolveRecord(db: Db, raw: string): Promise<ResolvedRecord
   try {
     ref = parseIdRef(raw);
   } catch (e) {
-    if (e instanceof DomainError && e.code === 'bad_request') {
+    // The slug hint only where the text cannot be hex (a letter g-z), so it was likely meant as a name.
+    const afterPrefix = raw.trim().replace(/^tabula:/i, '').trim();
+    if (e instanceof DomainError && e.code === 'bad_request' && /[g-z]/i.test(afterPrefix)) {
       throw new DomainError('bad_request', `${e.message}; ${REF_PREFIX} also takes the slug of a playbook (e.g. ${REF_PREFIX}move-project)`);
     }
     throw e;

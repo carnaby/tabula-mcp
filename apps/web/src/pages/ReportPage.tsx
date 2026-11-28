@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
 import { dateTitle } from '@tabula/shared/report-title';
 import { AuthorMeta, authorInfo, authorOf, ProjectSelect } from '../features/common';
 import { closeReportMessage } from '../features/reports/closeReport';
 import { CopyRefButton } from '../features/CopyRefButton';
 import { EditorBar, SaveButton } from '../features/EditorBar';
-import { Attachments, type NoteHooks } from '../features/reports/Attachments';
+import { Attachments, type NoteEntry, type NoteHooks } from '../features/reports/Attachments';
 import { canRecordScreen, canRecordVoice, Recorder } from '../features/reports/Recorder';
 import { STATUS_TONE } from '../features/reports/ReportsList';
 import { useUploads } from '../features/reports/uploads';
@@ -132,9 +132,19 @@ function Editor({
     ? draft.title !== base.title || draft.body !== base.body
     : !!(draft.body.trim() || draft.title.trim());
   // An unsaved frame note (the open one in Attachments) counts for the leave warning, the dot and Ctrl+S.
-  const [noteDirty, setNoteDirty] = useState(false);
-  const noteFlush = useRef<(() => Promise<void>) | null>(null);
-  const noteHooks: NoteHooks = { onDirty: setNoteDirty, flushRef: noteFlush };
+  const notes = useRef(new Map<string, NoteEntry>());
+  const [dirtyNotes, setDirtyNotes] = useState(0);
+  const noteHooks = useMemo<NoteHooks>(() => ({
+    register: (id, entry) => {
+      notes.current.set(id, entry);
+      setDirtyNotes([...notes.current.values()].filter((e) => e.dirty).length);
+      return () => {
+        if (notes.current.get(id) === entry) notes.current.delete(id);
+        setDirtyNotes([...notes.current.values()].filter((e) => e.dirty).length);
+      };
+    },
+  }), []);
+  const noteDirty = dirtyNotes > 0;
   const dirty = textDirty || noteDirty || (editTriage && triageDraft !== (base?.triage ?? '')) || up.busy;
   const guard = useUnsavedGuard(dirty);
 
@@ -197,7 +207,7 @@ function Editor({
   };
   useSaveShortcut(() => {
     void save();
-    if (noteDirty) void noteFlush.current?.();
+    for (const e of notes.current.values()) if (e.dirty) void e.flush();
   });
 
   // An agent may write the triage while the report is open: reload when the tab comes back, unless you are typing.

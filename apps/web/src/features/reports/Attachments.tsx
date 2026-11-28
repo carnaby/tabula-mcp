@@ -1,4 +1,4 @@
-import { type Dispatch, type MutableRefObject, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { formatSize } from '../../format';
 import type { Attachment, TranscriptState, WorkerStatus } from '../../types';
@@ -24,14 +24,15 @@ const NOTE_MAX = 2000;
 /** The DOM id of an attachment's card (or frame thumbnail), for #/reports/<id>?attachment=<id>. */
 export const attachmentDomId = (id: string) => `att-${id}`;
 
-/** The user's note on a saved frame: saved on blur and on Ctrl/Cmd+Enter, when it changed. */
 /** What the report page needs to know about the open frame note: whether it has unsaved text, and a way to save it. */
 export type NoteHooks = {
-  onDirty?: (dirty: boolean) => void;
-  flushRef?: MutableRefObject<(() => Promise<void>) | null>;
+  /** Registers a frame note (its id, whether it has unsaved text, how to save it); returns the unregister function. */
+  register: (id: string, entry: NoteEntry) => () => void;
 };
+export type NoteEntry = { dirty: boolean; flush: () => Promise<void> };
 
-function FrameNote({ frame, onSaved, onDirty, flushRef }: { frame: Attachment; onSaved: (f: Attachment) => void } & NoteHooks) {
+/** The user's note on a saved frame: saved on blur and on Ctrl/Cmd+Enter, when it changed. */
+function FrameNote({ frame, onSaved, register }: { frame: Attachment; onSaved: (f: Attachment) => void } & Partial<NoteHooks>) {
   const notify = useToast();
   const [draft, setDraft] = useState(frame.note ?? '');
   const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -43,10 +44,6 @@ function FrameNote({ frame, onSaved, onDirty, flushRef }: { frame: Attachment; o
   const pending = useRef(false);
   // Unsaved text counts for the page's leave warning and Ctrl+S (state changes whenever a save ends).
   const unsaved = draft.trim() !== savedRef.current;
-  useEffect(() => {
-    onDirty?.(unsaved);
-    return () => onDirty?.(false);
-  }, [unsaved, onDirty]);
   useEffect(() => {
     if (state !== 'saved') return;
     const h = window.setTimeout(() => setState('idle'), 2000);
@@ -81,8 +78,9 @@ function FrameNote({ frame, onSaved, onDirty, flushRef }: { frame: Attachment; o
     }
   };
   // After a failed save the text stays: the next blur, Ctrl+Enter or page Ctrl+S sends it again (no automatic retry).
-  if (flushRef) flushRef.current = save;
-  useEffect(() => () => { if (flushRef) flushRef.current = null; }, [flushRef]);
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  useEffect(() => register?.(frame.id, { dirty: unsaved, flush: () => saveRef.current() }), [register, frame.id, unsaved]);
   return (
     <div className="att__note">
       <div className="att__note-head">
@@ -212,7 +210,7 @@ function VideoCard({
           ))}
         </div>
       )}
-      {selected && <FrameNote key={selected.id} frame={selected} onSaved={onNote} {...noteHooks} />}
+      {selected && <FrameNote key={selected.id} frame={selected} onSaved={onNote} register={noteHooks?.register} />}
       <Transcript a={a} worker={worker} onSeek={a.url ? onSeek : undefined} onChange={onTranscript} currentMs={t * 1000} playing={playing} />
     </figure>
   );

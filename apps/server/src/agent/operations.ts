@@ -99,7 +99,6 @@ export type AgentBlock = { type: 'text'; text: string } | { type: 'image'; image
 const textBlock = (text: string): AgentBlock => ({ type: 'text', text });
 const jsonBlock = (value: unknown): AgentBlock => textBlock(JSON.stringify(value));
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
-
 const ATTACHMENT_WORD = { frame: 'frame', image: 'photo', video: 'video', audio: 'voice note', document: 'document' } as const;
 
 /** What a record is for the headline, and its state when it is not active. */

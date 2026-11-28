@@ -27,7 +27,7 @@ marked.use({
   }],
 });
 
-// External links in notes open in a new tab and never get access to this window; internal ones (#/…) stay in this tab.
+// External links in Markdown open in a new tab and never get access to this window; internal ones (#/…) stay in this tab.
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   const target = node.tagName === 'A' ? node.getAttribute('href') : null;
   if (target && !target.startsWith('#')) {

@@ -17,7 +17,6 @@ export const fullDate = (iso: string) =>
 export const shortId = (id: string) => `#${id.slice(0, 4)}`;
 
 export const estimateTokens = (s: string) => Math.ceil(s.length / 4);
-export const wordCount = (s: string) => (s.trim() ? s.trim().split(/\s+/).length : 0);
 
 /** Markdown as one line of plain text for previews; line breaks become " · " unless a sentence ended there. */
 export function excerpt(md: string, max = 180): string {

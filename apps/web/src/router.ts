@@ -6,8 +6,6 @@ export type Route =
   | { name: 'home' }
   | { name: 'thoughts' }
   | { name: 'thought'; id: string | 'new'; from?: string }
-  | { name: 'notes' }
-  | { name: 'note'; id: string | 'new'; from?: string }
   | { name: 'global'; tab: GlobalTab; memory?: string }
   | { name: 'search'; q: string }
   | { name: 'reports' }
@@ -34,8 +32,6 @@ export const href = {
   home: () => '#/',
   thoughts: () => '#/thoughts',
   thought: (id: string, from?: string) => `#/thoughts/${id}${query({ from })}`,
-  notes: () => '#/notes',
-  note: (id: string, from?: string) => `#/notes/${id}${query({ from })}`,
   global: (tab: GlobalTab = 'rules') => `#/global${tab === 'rules' ? '' : `/${tab}`}`,
   reports: () => '#/reports',
   report: (id: string, project?: string, from?: string) => `#/reports/${id}${query({ project, from })}`,
@@ -66,7 +62,8 @@ export function parse(hash: string): Route {
   // The start page; Thoughts keep their own address, so old links still open them.
   if (!a) return { name: 'home' };
   if (a === 'thoughts') return b ? { name: 'thought', id: b, from } : { name: 'thoughts' };
-  if (a === 'notes') return b ? { name: 'note', id: b, from } : { name: 'notes' };
+  // Notes became Thoughts (same ids), so old links to notes open the thought.
+  if (a === 'notes') return b ? { name: 'thought', id: b, from } : { name: 'thoughts' };
   if (a === 'global') return { name: 'global', tab: b === 'recall' ? 'recall' : 'rules', memory: params.get('memory') ?? undefined };
   if (a === 'search') return { name: 'search', q: params.get('q') ?? '' };
   if (a === 'reports') {
@@ -79,10 +76,11 @@ export function parse(hash: string): Route {
   // Links from earlier versions of the UI.
   if (a === 'memories' && !b) return { name: 'global', tab: 'rules' };
   if (a === 'recall' && !b) return { name: 'global', tab: 'recall' };
+  // Must come before the `a === 'p' && b === 'global'` line, which would otherwise open Global rules.
+  if (a === 'p' && b && c === 'notes') return d ? { name: 'thought', id: d } : { name: 'thoughts' };
   if (a === 'p' && b === 'global') return { name: 'global', tab: c === 'recall' ? 'recall' : 'rules' };
   if (a === 'p' && b) {
     if (!c) return { name: 'project', project: b, tab: 'state' };
-    if (c === 'notes') return d ? { name: 'note', id: d } : { name: 'notes' };
     if (c === 'files') return { name: 'project', project: b, tab: 'files', path: params.get('path') ?? undefined, from };
     if (c === 'state' || c === 'reports' || c === 'recall' || c === 'setup') return { name: 'project', project: b, tab: c };
   }
@@ -119,7 +117,6 @@ function backLabel(route: Route, name: (slug: string) => string): string | null 
   switch (route.name) {
     case 'home': return 'Back to Home';
     case 'thoughts': return 'Back to Thoughts';
-    case 'notes': return 'Back to Notes';
     case 'reports': return 'Back to Reports';
     case 'inbox': return 'Back to Inbox';
     case 'global': return 'Back to Global';

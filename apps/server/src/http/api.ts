@@ -56,9 +56,13 @@ export const apiRoutes: FastifyPluginAsync<{ db: Db; config: Config; store: Medi
     const body = parse(z.object({ id: z.string(), name: z.string(), description: z.string().optional() }), req.body);
     return reply.code(201).send(await createProject(db, body));
   });
-  app.patch('/projects/:id', async (req) => {
+  app.patch('/projects/:id', async (req, reply) => {
     const { id } = parse(z.object({ id: z.string() }), req.params);
-    return updateProject(db, id, parse(z.object({ name: z.string().optional(), description: z.string().optional() }), req.body));
+    const patch = parse(z.object({ name: z.string().optional(), description: z.string().optional(), rolesEnabled: z.boolean().optional() }), req.body);
+    if (patch.rolesEnabled !== undefined && req.principal?.kind !== 'session') {
+      return reply.code(403).send({ error: 'forbidden', message: 'only the web UI can switch roles' });
+    }
+    return updateProject(db, id, patch);
   });
   app.get('/projects/:id/snippet', async (req) => {
     const { id } = parse(z.object({ id: z.string() }), req.params);

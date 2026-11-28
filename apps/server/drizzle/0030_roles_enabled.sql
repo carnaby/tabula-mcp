@@ -1,0 +1,1 @@
+ALTER TABLE "projects" ADD COLUMN "roles_enabled" boolean DEFAULT true NOT NULL;

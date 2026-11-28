@@ -18,8 +18,8 @@ describe('projects', () => {
       { ...file, path: 'b.md', deletedAt: new Date() },
     ]);
     expect(await listProjects(db)).toEqual([
-      { id: 'global', name: 'Global', description: 'Rules that apply to every project.', memory_count: 1, file_count: 0, last_activity_at: expect.any(String) },
-      { id: 'alpha', name: 'alpha', description: 'alpha project', memory_count: 0, file_count: 1, last_activity_at: expect.any(String) },
+      { id: 'global', name: 'Global', description: 'Rules that apply to every project.', memory_count: 1, file_count: 0, roles_enabled: true, last_activity_at: expect.any(String) },
+      { id: 'alpha', name: 'alpha', description: 'alpha project', memory_count: 0, file_count: 1, roles_enabled: true, last_activity_at: expect.any(String) },
     ]);
   });
 

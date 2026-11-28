@@ -41,6 +41,8 @@ export const projects = pgTable(
     id: text('id').primaryKey(),
     name: text('name').notNull(),
     description: text('description').notNull().default(''),
+    /** Whether recall and the CLI hooks give sessions an agent role (docs/agents/, docs/handoff/<agent>.md). */
+    rolesEnabled: boolean('roles_enabled').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   // "author" and "external" name senders of messages without a project; migrations 0021 and 0026 explain a conflict before this check.

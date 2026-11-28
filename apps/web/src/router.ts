@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-export type ProjectTab = 'state' | 'reports' | 'files' | 'recall' | 'setup';
+export type ProjectTab = 'state' | 'reports' | 'files' | 'recall' | 'agents' | 'setup';
 export type GlobalTab = 'rules' | 'recall';
 export type Route =
   | { name: 'home' }
@@ -13,7 +13,7 @@ export type Route =
   | { name: 'report'; id: string | 'new'; project?: string; from?: string; attachment?: string }
   | { name: 'inbox' }
   | { name: 'message'; id: string; from?: string }
-  | { name: 'project'; project: string; tab: ProjectTab; path?: string; from?: string }
+  | { name: 'project'; project: string; tab: ProjectTab; path?: string; from?: string; agent?: string }
   | { name: 'security' }
   | { name: 'notFound' };
 
@@ -41,6 +41,8 @@ export const href = {
   search: (q = '') => `#/search${q ? `?q=${encodeURIComponent(q)}` : ''}`,
   project: (p: string, tab: ProjectTab = 'state') =>
     `#/p/${encodeURIComponent(p)}${tab === 'state' ? '' : `/${tab}`}`,
+  /** The Recall preview of a project, for one agent when the project has several. */
+  recall: (p: string, agent?: string) => `#/p/${encodeURIComponent(p)}/recall${query({ agent })}`,
   file: (p: string, path: string, from?: string) => `#/p/${encodeURIComponent(p)}/files${query({ path, from })}`,
   /** A global rule in its dialog over the Global page: where a rule's reference leads. */
   memory: (id: string) => `#/global${query({ memory: id })}`,
@@ -82,7 +84,8 @@ export function parse(hash: string): Route {
   if (a === 'p' && b) {
     if (!c) return { name: 'project', project: b, tab: 'state' };
     if (c === 'files') return { name: 'project', project: b, tab: 'files', path: params.get('path') ?? undefined, from };
-    if (c === 'state' || c === 'reports' || c === 'recall' || c === 'setup') return { name: 'project', project: b, tab: c };
+    if (c === 'recall') return { name: 'project', project: b, tab: 'recall', agent: params.get('agent') ?? undefined };
+    if (c === 'state' || c === 'reports' || c === 'agents' || c === 'setup') return { name: 'project', project: b, tab: c };
   }
   return { name: 'notFound' };
 }

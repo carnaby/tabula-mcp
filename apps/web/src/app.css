@@ -182,6 +182,10 @@
 }
 
 .tag-chips { display: grid; justify-items: start; gap: 4px; }
+/* The Playbooks chip, then the tag chips (when there are tags) after a divider. */
+.thought-chips { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+.thought-chips > .t-chip-row:not(:last-child) { padding-right: 6px; border-right: 1px solid var(--border); }
+.thought-chips > .tag-chips { flex: 1; min-width: 0; }
 
 /* Project files grouped by folder. */
 .file-groups { display: grid; gap: 14px; }
@@ -255,6 +259,22 @@ div.file-group__head { cursor: default; }
   color: var(--text-subtle);
 }
 .thought-card__tags { display: flex; gap: 4px; flex-wrap: wrap; }
+/* A playbook's reference lies over the bottom of its card, outside the link; only its button takes clicks. */
+.thought-card-wrap { position: relative; display: grid; min-width: 0; }
+.thought-card--playbook { padding-bottom: 48px; }
+.thought-card-wrap > .playbook-ref { position: absolute; left: 16px; right: 12px; bottom: 8px; pointer-events: none; }
+.thought-card-wrap > .playbook-ref .t-icon-btn { pointer-events: auto; }
+/* The card keeps its hover look while the pointer is on the copy button. */
+.thought-card-wrap:hover > .t-card--interactive { border-color: var(--border-strong); box-shadow: var(--shadow); }
+
+.playbook-ref { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.playbook-ref__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.playbook-ref--sm .playbook-ref__text { font-size: var(--text-xs); color: var(--text-muted); }
+.editor__actions > .playbook-ref { margin-right: 4px; font-size: var(--text-sm); }
+.editor__actions > .playbook-ref .playbook-ref__text { max-width: 16em; }
+.slug-field { display: flex; gap: 8px; min-width: 0; }
+.slug-field > .t-input { flex: 1; min-width: 0; }
+.slug-field > .t-btn { flex: none; }
 .list-foot {
   display: flex;
   align-items: center;
@@ -522,6 +542,8 @@ div.file-group__head { cursor: default; }
   .kind-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .thought-grid { grid-template-columns: minmax(0, 1fr); }
   .thought-card { min-height: 0; }
+  /* The bar keeps its buttons; the slug is in the Slug field below. */
+  .editor__actions > .playbook-ref .playbook-ref__text { display: none; }
   /* Save as an icon-only primary button; its label stays for screen readers (and in the tooltip). */
   .editor__save.t-btn { width: var(--control-h); padding: 0; }
   .editor__save .editor__save-label {

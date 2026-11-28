@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { REF_PREFIX, refQuery } from '@tabula/shared/refs';
+import { REF_PREFIX, refQuery, slugRef } from '@tabula/shared/refs';
 import { api, ApiError } from '../api';
 import { Highlighted, KindBadge, TimeAgo } from '../features/common';
 import { MemoryDialog, type MemoryDialogState } from '../features/MemoryDialog';
@@ -48,6 +48,9 @@ function RefResult({ value, result, onPick }: { value: string; result: { target?
     );
   }
   if (error instanceof ApiError && error.status === 404) {
+    if (slugRef(value) !== null) {
+      return <EmptyState icon="search" title={`No playbook ${value}`}>A playbook is a thought with a slug; Thoughts → Playbooks lists them.</EmptyState>;
+    }
     return <EmptyState icon="search" title={`No record ${value}`}>Check the reference, or search for words instead.</EmptyState>;
   }
   const candidates = error instanceof ApiError && Array.isArray(error.data.candidates) ? (error.data.candidates as RefCandidate[]) : null;
@@ -62,14 +65,19 @@ function RefResult({ value, result, onPick }: { value: string; result: { target?
   );
 }
 
-/** A full reference (8 hex or more) opens its record at once; a shorter one only shows what it matches, so typing one by hand isn't cut off. */
-const opensDirectly = (ref: string) => ref.slice(REF_PREFIX.length).replace(/-/g, '').length >= 8;
+/**
+ * A full reference (8 hex or more) or a playbook's (tabula:<slug>) opens its record at once; a shorter one only shows
+ * what it matches, so typing one by hand isn't cut off.
+ */
+const opensDirectly = (ref: string) => slugRef(ref) !== null || ref.slice(REF_PREFIX.length).replace(/-/g, '').length >= 8;
 
 export function SearchPage({ q: initialQ, projects }: { q: string; projects: Project[] | undefined }) {
   const [q, setQ] = useState(initialQ);
   const dq = useDebounced(q.trim(), 200);
-  // A query that is one whole reference (tabula:d86d86e7) opens its record instead of listing hits; a short one (tabula:d86d) shows its match.
-  const asRef = refQuery(dq);
+  // A query that is one whole reference (tabula:d86d86e7) or a playbook's (tabula:move-project) opens its record instead
+  // of listing hits; a short one (tabula:d86d) shows its match.
+  const slug = slugRef(dq);
+  const asRef = refQuery(dq) ?? (slug ? `${REF_PREFIX}${slug}` : null);
   const input = useRef<HTMLInputElement>(null);
   const [dialog, setDialog] = useState<MemoryDialogState>(null);
   const notify = useToast();
@@ -117,7 +125,7 @@ export function SearchPage({ q: initialQ, projects }: { q: string; projects: Pro
       <PageHeader
         title="Search"
         description="Rules, files, reports, notes and thoughts."
-        more="Global rules, project files, reports, notes and thoughts at once. Words match as prefixes: “drizz pri” finds “Drizzle over Prisma”. Paste a reference (tabula:d86d86e7) to open its record; a shorter one (tabula:d86d) shows what it matches."
+        more="Global rules, project files, reports, notes and thoughts at once. Words match as prefixes: “drizz pri” finds “Drizzle over Prisma”. Paste a reference (tabula:d86d86e7) to open its record; a shorter one (tabula:d86d) shows what it matches. tabula:<slug> opens a playbook."
       />
       <div className="search-hero">
         <SearchInput ref={input} value={q} onChange={setQ} placeholder="Search everything" />

@@ -53,6 +53,8 @@ export type Thought = {
   tags: string[];
   pinned: boolean;
   archived: boolean;
+  /** Set: the thought is a playbook, called up as tabula:<slug>. Not versioned. */
+  slug: string | null;
   source: Source;
   editedBy: string;
   editedByModel: string | null;

@@ -4,6 +4,8 @@ import { AuthorMeta, authorInfo, authorOf } from '../features/common';
 import { CopyRefButton } from '../features/CopyRefButton';
 import { EditorBar, SaveButton } from '../features/EditorBar';
 import { HistoryDialog } from '../features/HistoryDialog';
+import { PlaybookRef } from '../features/PlaybookRef';
+import { SlugField } from '../features/SlugField';
 import { invalidate, useQuery, useSaveShortcut, useUnsavedGuard } from '../hooks/data';
 import { backTarget, href, navigate } from '../router';
 import type { Thought } from '../types';
@@ -132,6 +134,15 @@ function Editor({ initial, from, back }: { initial: Thought | null; from?: strin
     }
   };
 
+  // The slug is not versioned: it is saved on its own, outside the draft. A failure goes back to the field.
+  const saveSlug = async (slug: string | null) => {
+    if (!base) return;
+    const t = await api.updateThought(base.id, { slug });
+    setBase((b) => b && { ...b, slug: t.slug });
+    invalidate('thoughts');
+    notify(t.slug ? 'Slug saved' : 'Slug removed');
+  };
+
   const remove = async () => {
     if (!base) return;
     if (!(await confirm({ title: 'Delete this thought?', message: 'It is deleted with its whole version history. Archive it instead if you might want it back.', confirmLabel: 'Delete', danger: true }))) return;
@@ -167,6 +178,7 @@ function Editor({ initial, from, back }: { initial: Thought | null; from?: strin
       >
         {base && (
           <>
+            {base.slug && <PlaybookRef slug={base.slug} />}
             <CopyRefButton id={base.id} />
             <IconButton icon="pin" label={base.pinned ? 'Unpin' : 'Pin to top'} pressed={base.pinned} onClick={() => toggle({ pinned: !base.pinned }, base.pinned ? 'Unpinned' : 'Pinned')} />
             <IconButton icon="archive" label={base.archived ? 'Restore from archive' : 'Archive'} pressed={base.archived} onClick={() => toggle({ archived: !base.archived }, base.archived ? 'Restored from archive' : 'Archived')} />
@@ -211,6 +223,7 @@ function Editor({ initial, from, back }: { initial: Thought | null; from?: strin
         <Field label="Tags">
           {(fid) => <TagInput id={fid} value={draft.tags} onChange={(t) => setDraft({ ...draft, tags: t })} suggestions={tags.data?.map((t) => t.tag)} />}
         </Field>
+        {base && <SlugField slug={base.slug} onSave={saveSlug} />}
         <MarkdownEditor
           id="thought-body"
           value={draft.body}

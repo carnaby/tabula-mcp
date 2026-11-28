@@ -101,12 +101,12 @@ export const api = {
   updateNote: (id: string, p: Partial<NoteInput>) => request<Note>('PATCH', `/notes/${id}`, p),
   deleteNote: (id: string) => request<void>('DELETE', `/notes/${id}`),
 
-  thoughts: (f: { q?: string; tag?: string; archived?: 'true' | 'false' | 'all'; source?: Source | '' } & Paging<ThoughtSort>, signal?: S) =>
+  thoughts: (f: { q?: string; tag?: string; archived?: 'true' | 'false' | 'all'; source?: Source | ''; playbooks?: boolean } & Paging<ThoughtSort>, signal?: S) =>
     request<Page<Thought>>('GET', `/thoughts${qs(f)}`, undefined, signal),
   thoughtTags: (signal?: S) => request<{ tag: string; count: number }[]>('GET', '/thoughts/tags', undefined, signal),
   thought: (id: string, signal?: S) => request<Thought>('GET', `/thoughts/${id}`, undefined, signal),
   createThought: (t: ThoughtInput) => request<Thought>('POST', '/thoughts', t),
-  updateThought: (id: string, p: Partial<ThoughtInput> & { archived?: boolean; expectedVersion?: number }) =>
+  updateThought: (id: string, p: Partial<ThoughtInput> & { archived?: boolean; slug?: string | null; expectedVersion?: number }) =>
     request<Thought>('PATCH', `/thoughts/${id}`, p),
   deleteThought: (id: string) => request<void>('DELETE', `/thoughts/${id}`),
   revisions: (id: string, signal?: S) => request<ThoughtRevision[]>('GET', `/thoughts/${id}/revisions`, undefined, signal),

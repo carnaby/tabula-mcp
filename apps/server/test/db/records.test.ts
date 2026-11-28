@@ -4,6 +4,7 @@ import { memories, projectFiles, reportAttachments } from '../../src/db/schema.j
 import { deleteFile, putFile } from '../../src/domain/files.js';
 import { createMemory, deprecateMemory } from '../../src/domain/memories.js';
 import { createNote } from '../../src/domain/notes.js';
+import { resolveForUi } from '../../src/domain/ref-targets.js';
 import { AmbiguousRefError, refTarget, resolveRecord } from '../../src/domain/records.js';
 import { createReport, updateReport } from '../../src/domain/reports.js';
 import { createThought, HUMAN, updateThought } from '../../src/domain/thoughts.js';
@@ -122,5 +123,36 @@ describe('resolveRecord misses', () => {
     await expect(resolveRecord(db, '#ffff')).rejects.toMatchObject({
       code: 'not_found', message: 'no record matches #ffff; files and attachments are found with tabula:ffff',
     });
+  });
+});
+
+describe('resolveRecord with a playbook slug', () => {
+  it('finds the thought in any case and with what a chat wraps it in', async () => {
+    const t = await createThought(db, { title: 'Move a project', slug: 'move-project' }, HUMAN);
+    for (const form of ['tabula:move-project', 'TABULA:Move-Project', '**tabula:move-project**', '`tabula:move-project`.', 'tabula: move-project']) {
+      expect(await resolveRecord(db, form), form).toMatchObject({ type: 'thought', record: { id: t.id } });
+    }
+  });
+  it('finds an archived playbook with its state', async () => {
+    const t = await createThought(db, { title: 'Old way', slug: 'old-way' }, HUMAN);
+    await updateThought(db, t.id, { archived: true }, HUMAN);
+    expect(refTarget(await resolveRecord(db, 'tabula:old-way'))).toMatchObject({ type: 'thought', id: t.id, status: 'archived' });
+  });
+  it('says when no playbook has the slug, keeps hex prefixes as ids, and names slugs in a bad reference', async () => {
+    await expect(resolveRecord(db, 'tabula:no-such')).rejects.toMatchObject({
+      code: 'not_found', message: 'no playbook has slug "no-such"; find_thoughts with playbooks: true lists them',
+    });
+    await expect(resolveRecord(db, 'tabula:cafe')).rejects.toMatchObject({ code: 'not_found', message: 'no record matches tabula:cafe' });
+    await expect(resolveRecord(db, 'tabula:Move_Project')).rejects.toMatchObject({
+      code: 'bad_request', message: expect.stringMatching(/must be a reference .*; tabula: also takes the slug of a playbook \(e\.g\. tabula:move-project\)$/),
+    });
+  });
+});
+
+describe('resolveForUi with a playbook slug', () => {
+  it('opens the playbook, and an unknown slug is a miss, not a bad reference', async () => {
+    const t = await createThought(db, { title: 'Vault', slug: 'vault' }, HUMAN);
+    expect(await resolveForUi(db, 'tabula:Vault')).toEqual({ ref: refOf(t.id), type: 'thought', id: t.id, project: null, title: 'Vault', status: 'active' });
+    await expect(resolveForUi(db, 'tabula:no-such')).rejects.toMatchObject({ code: 'not_found' });
   });
 });

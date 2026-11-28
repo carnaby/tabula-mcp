@@ -163,7 +163,7 @@ describe('REST API', () => {
     const missing = await call('GET', '/api/resolve/tabula%3Affff0000');
     expect(missing.statusCode).toBe(404);
     expect(missing.json()).toMatchObject({ error: 'not_found', message: 'no record matches tabula:ffff0000' });
-    expect((await call('GET', '/api/resolve/tabula%3Azz')).statusCode).toBe(400);
+    expect((await call('GET', '/api/resolve/tabula%3Az')).statusCode).toBe(400);
 
     const row = { projectId: 'global', kind: 'rule' as const, body: 'b', source: 'human' as const };
     await db.insert(memories).values([

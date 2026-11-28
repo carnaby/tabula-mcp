@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DomainError } from '../../src/domain/errors.js';
 import {
-  isAgentLabel, normalizeModel, normalizeSlug, normalizeTags, validateMemoryText, validateNoteText, validateProjectSlug,
+  isAgentLabel, normalizeModel, normalizeSlug, normalizeTags, validateMemoryText, validateProjectSlug,
 } from '../../src/domain/validation.js';
 
 const fails = (fn: () => unknown, re: RegExp) => {
@@ -28,13 +28,6 @@ describe('validateMemoryText', () => {
   it('rejects long body', () => fails(() => validateMemoryText({ title: 't', body: 'x'.repeat(2001) }), /2001 characters; the limit is 2000/));
   it('rejects NUL in title', () => fails(() => validateMemoryText({ title: 'a\u0000b', body: 'b' }), /title must not contain NUL characters/));
   it('rejects NUL in body', () => fails(() => validateMemoryText({ title: 't', body: 'a\u0000b' }), /body must not contain NUL characters/));
-});
-
-describe('validateNoteText', () => {
-  it('rejects long summary', () => fails(() => validateNoteText({ title: 't', summary: 'x'.repeat(201) }), /summary/));
-  it('rejects empty title', () => fails(() => validateNoteText({ title: '', summary: '' }), /title must not be empty/));
-  it('rejects NUL in title', () => fails(() => validateNoteText({ title: 'a\u0000b', summary: '' }), /title must not contain NUL characters/));
-  it('rejects NUL in summary', () => fails(() => validateNoteText({ title: 't', summary: 'a\u0000b' }), /summary must not contain NUL characters/));
 });
 
 describe('normalizeTags', () => {

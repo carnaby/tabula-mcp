@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { memories, notes, projectFiles, projects, reportAttachments, reports } from '../../src/db/schema.js';
+import { memories, projectFiles, projects, reportAttachments, reports } from '../../src/db/schema.js';
 import { createProject, listProjects, requireProject, updateProject } from '../../src/domain/projects.js';
 import { seedProject, useTestDb } from '../helpers.js';
 
@@ -26,7 +26,7 @@ describe('projects', () => {
   it('orders projects by their latest activity, global first, equal ones by slug', async () => {
     const day = (d: number) => new Date(Date.UTC(2026, 10, d));
     await db.insert(projects).values(
-      ['a-file', 'b-deleted', 'c-report', 'd-attachment', 'e-note', 'f-idle', 'g-idle'].map((id) => ({ id, name: id, createdAt: day(1) })),
+      ['a-file', 'b-deleted', 'c-report', 'd-attachment', 'f-idle', 'g-idle'].map((id) => ({ id, name: id, createdAt: day(1) })),
     );
     const file = { content: 'x', sha256: 'h', size: 1, updatedBy: 'cli' };
     await db.insert(projectFiles).values([
@@ -40,10 +40,9 @@ describe('projects', () => {
       reportId: old!.id, kind: 'image', mime: 'image/png', size: 1, sha256: 'x', fileName: 'p.png', storageKey: `${old!.id}/p.png`,
       createdBy: 'human', createdAt: day(5),
     });
-    await db.insert(notes).values({ projectId: 'e-note', title: 'n', updatedAt: day(7) });
 
     const list = await listProjects(db);
-    expect(list.map((p) => p.id)).toEqual(['global', 'e-note', 'b-deleted', 'd-attachment', 'c-report', 'a-file', 'f-idle', 'g-idle']);
+    expect(list.map((p) => p.id)).toEqual(['global', 'b-deleted', 'd-attachment', 'c-report', 'a-file', 'f-idle', 'g-idle']);
     expect(list.find((p) => p.id === 'b-deleted')!.last_activity_at).toBe(day(6).toISOString());
     expect(list.find((p) => p.id === 'f-idle')!.last_activity_at).toBe(day(1).toISOString());
   });

@@ -89,7 +89,7 @@ export async function search(db: Db, p: SearchParams): Promise<SearchHit[]> {
 
 export type QuickHit = {
   id: string;
-  type: 'memory' | 'note' | 'thought' | 'file' | 'report';
+  type: 'memory' | 'thought' | 'file' | 'report';
   project: string | null;
   kind: MemoryKind | null;
   title: string;
@@ -98,7 +98,7 @@ export type QuickHit = {
   updated_at: string;
 };
 
-/** The UI's global search box: prefix match over memories, notes, thoughts, project files, reports and the texts of their recordings and documents, best match first. */
+/** The UI's global search box: prefix match over memories, thoughts, project files, reports and the texts of their recordings and documents, best match first. */
 export async function quickSearch(db: Db, p: { q: string; limit?: number }): Promise<QuickHit[]> {
   const tsq = prefixTsQuery(p.q);
   if (!tsq) return [];
@@ -113,10 +113,6 @@ export async function quickSearch(db: Db, p: { q: string; limit?: number }): Pro
         SELECT m.id, 'memory' AS type, m.project_id AS project, m.kind::text AS kind, m.title,
           m.body AS doc, m.status::text AS status, m.updated_at, ts_rank(m.search, q.tsq) AS rank
         FROM memories m, q WHERE m.search @@ q.tsq
-        UNION ALL
-        SELECT n.id, 'note', n.project_id, NULL, n.title,
-          n.summary || ' ' || n.body, 'active', n.updated_at, ts_rank(n.search, q.tsq)
-        FROM notes n, q WHERE n.search @@ q.tsq
         UNION ALL
         SELECT t.id, 'thought', NULL, NULL, t.title,
           t.body, 'active', t.updated_at, ts_rank(t.search, q.tsq)

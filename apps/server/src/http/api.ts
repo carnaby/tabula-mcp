@@ -7,7 +7,6 @@ import { notFound } from '../domain/errors.js';
 import {
   createMemory, deleteMemory, deprecateMemory, getMemory, MEMORY_SORTS, pageMemories, supersedesChain, updateMemory,
 } from '../domain/memories.js';
-import { createNote, deleteNote, getNote, NOTE_SORTS, type Note, noteTags, pageNotes, updateNote } from '../domain/notes.js';
 import { MAX_PAGE_SIZE } from '../domain/paging.js';
 import { createProject, listProjects, requireProject, updateProject } from '../domain/projects.js';
 import { quickSearch } from '../domain/search.js';
@@ -19,7 +18,7 @@ import { AmbiguousRefError } from '../domain/records.js';
 import { resolveForUi } from '../domain/ref-targets.js';
 import { claudeMdSection, TABULA_JSON } from '../mcp/snippet.js';
 import { recall } from '../domain/recall.js';
-import { DIGEST_BUDGET, estimateTokens, wordCount } from '../domain/tokens.js';
+import { DIGEST_BUDGET } from '../domain/tokens.js';
 import { MEMORY_KINDS } from '../domain/validation.js';
 import { fileRoutes } from './files-api.js';
 import { reportRoutes } from './reports-api.js';
@@ -39,8 +38,6 @@ const paging = <S extends readonly [string, ...string[]]>(sorts: S) => ({
   sort: z.enum(sorts).optional(),
   dir: z.enum(['asc', 'desc']).optional(),
 });
-
-const withSize = (n: Note) => ({ ...n, wordCount: wordCount(n.body), tokenEstimate: estimateTokens(n.body) });
 
 export const apiRoutes: FastifyPluginAsync<{ db: Db; config: Config; store: MediaStore; mediaKey: string; authCtx: AuthContext }> = async (
   app, { db, config, store, mediaKey, authCtx },
@@ -116,37 +113,6 @@ export const apiRoutes: FastifyPluginAsync<{ db: Db; config: Config; store: Medi
     return m;
   });
   app.get('/memories/:id/chain', (req) => supersedesChain(db, parse(idParams, req.params).id));
-
-  // Notes
-  app.get('/notes', async (req) => {
-    const q = parse(z.object({ project: z.string().optional(), q: z.string().optional(), tag: z.string().optional(), ...paging(NOTE_SORTS) }), req.query);
-    const { project, ...rest } = q;
-    const page = await pageNotes(db, { ...rest, projectId: project });
-    return { ...page, items: page.items.map(withSize) };
-  });
-  app.get('/notes/tags', () => noteTags(db));
-  app.get('/notes/:id', async (req) => {
-    const { id } = parse(idParams, req.params);
-    const n = await getNote(db, id);
-    if (!n) throw notFound(`note ${id} does not exist`);
-    return withSize(n);
-  });
-  const noteFields = {
-    title: z.string(), summary: z.string().optional(), body: z.string().optional(), tags, pinned: z.boolean().optional(),
-  };
-  app.post('/notes', async (req, reply) => {
-    const b = parse(z.object({ projectId: z.string().nullable().optional(), ...noteFields }), req.body);
-    return reply.code(201).send(withSize(await createNote(db, b)));
-  });
-  app.patch('/notes/:id', async (req) => {
-    const { id } = parse(idParams, req.params);
-    const b = parse(z.object({ ...noteFields, title: z.string().optional() }), req.body);
-    return withSize(await updateNote(db, id, b));
-  });
-  app.delete('/notes/:id', async (req, reply) => {
-    await deleteNote(db, parse(idParams, req.params).id);
-    return reply.code(204).send();
-  });
 
   // Thoughts: the personal notebook outside projects
   app.get('/thoughts', (req) => {

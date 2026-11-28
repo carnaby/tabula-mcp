@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { memories, projectFiles, reportAttachments } from '../../src/db/schema.js';
 import { deleteFile, putFile } from '../../src/domain/files.js';
 import { createMemory, deprecateMemory } from '../../src/domain/memories.js';
-import { createNote } from '../../src/domain/notes.js';
 import { resolveForUi } from '../../src/domain/ref-targets.js';
 import { AmbiguousRefError, refTarget, resolveRecord } from '../../src/domain/records.js';
 import { createReport, updateReport } from '../../src/domain/reports.js';
@@ -35,7 +34,6 @@ describe('resolveRecord', () => {
     await seedProject(db, 'demo');
     const rule = await createMemory(db, { projectId: 'global', kind: 'rule', title: 'Old rule', body: 'b', source: 'human' });
     await deprecateMemory(db, rule.id, 'replaced');
-    const note = await createNote(db, { projectId: 'demo', title: 'Arch note' });
     const thought = await createThought(db, { title: 'Idea' }, HUMAN);
     await updateThought(db, thought.id, { archived: true }, HUMAN);
     const report = await createReport(db, { projectId: 'demo', title: 'Login loops' }, HUMAN);
@@ -50,7 +48,6 @@ describe('resolveRecord', () => {
     expect(await target(rule.id)).toEqual({
       ref: refOf(rule.id), type: 'memory', id: rule.id, project: 'global', title: 'Old rule', kind: 'rule', status: 'deprecated',
     });
-    expect(await target(note.id)).toEqual({ ref: refOf(note.id), type: 'note', id: note.id, project: 'demo', title: 'Arch note' });
     expect(await target(thought.id)).toMatchObject({ type: 'thought', project: null, title: 'Idea', status: 'archived' });
     expect(await target(report.id)).toMatchObject({ type: 'report', project: 'demo', title: 'Login loops', status: 'done' });
     expect(await target(file!.id)).toEqual({
@@ -89,7 +86,7 @@ describe('resolveRecord', () => {
     await expect(resolveRecord(db, 'tabula:ffff0000')).rejects.toMatchObject({ code: 'not_found', message: 'no record matches tabula:ffff0000' });
   });
 
-  it('keeps the old #xxxx short id to rules, notes, thoughts and reports, so a rule from recall stays unambiguous', async () => {
+  it('keeps the old #xxxx short id to rules, thoughts and reports, so a rule from recall stays unambiguous', async () => {
     await twoRecordsStartingWithAbcd();
     expect((await resolveRecord(db, '#abcd')).type).toBe('memory');
     expect((await resolveRecord(db, 'abcd')).type).toBe('memory');

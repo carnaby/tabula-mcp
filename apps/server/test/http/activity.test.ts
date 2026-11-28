@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createNote } from '../../src/domain/notes.js';
+import { createThought, HUMAN } from '../../src/domain/thoughts.js';
 import { buildApp } from '../../src/http/app.js';
 import { seedProject, TEST_TOKEN, TEST_WORKER_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
 
@@ -22,13 +22,13 @@ describe('GET /api/activity', () => {
     expect(empty.json()).toEqual({ days: [], next_before: null });
 
     await seedProject(db, 'demo');
-    await createNote(db, { projectId: 'demo', title: 'Idea' });
+    await createThought(db, { title: 'Idea' }, HUMAN);
     const before = encodeURIComponent(new Date(Date.now() + 60_000).toISOString());
-    const res = await get(`?type=notes&before=${before}`);
+    const res = await get(`?type=thoughts&before=${before}`);
     expect(res.statusCode).toBe(200);
-    expect(res.json().days[0].items).toEqual([expect.objectContaining({ type: 'note', action: 'New note', title: 'Idea', project: 'demo', by: 'human' })]);
+    expect(res.json().days[0].items).toEqual([expect.objectContaining({ type: 'thought', action: 'Saved thought', title: 'Idea', project: null, by: 'human' })]);
 
-    for (const bad of ['?before=yesterday', '?type=memories', '?tz=Mars%2FBase']) expect((await get(bad)).statusCode).toBe(400);
+    for (const bad of ['?before=yesterday', '?type=memories', '?type=notes', '?tz=Mars%2FBase']) expect((await get(bad)).statusCode).toBe(400);
     // Only an ISO date and time with an offset, in years 2000–2100; nothing else may reach the date arithmetic.
     for (const before of ['Nov 9 2026', '2026', '2026-11-09T10:00:00', '+275760-01-01T00:00:00Z', '9999-01-01T00:00:00Z', '1999-12-31T23:59:59Z']) {
       const r = await get(`?before=${encodeURIComponent(before)}`);

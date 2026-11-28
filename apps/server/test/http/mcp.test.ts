@@ -7,7 +7,6 @@ import type { Db } from '../../src/db/client.js';
 import { projects } from '../../src/db/schema.js';
 import { getFile, putFile, setStatePaths } from '../../src/domain/files.js';
 import { createMemory, getMemory } from '../../src/domain/memories.js';
-import { createNote } from '../../src/domain/notes.js';
 import { setSyncConfig } from '../../src/domain/sync-config.js';
 import { createThought, getThought, HUMAN, listRevisions } from '../../src/domain/thoughts.js';
 import { buildApp } from '../../src/http/app.js';
@@ -38,11 +37,11 @@ type Content = Array<{ type: string; text: string }>;
 const textOf = (r: { content?: unknown }) => (r.content as Content)[0]!.text;
 
 describe('MCP endpoint', () => {
-  it('exposes exactly the twenty-nine tools', async () => {
+  it('exposes exactly the twenty-eight tools', async () => {
     const client = await connect('/mcp', bearer);
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
-      'create_report', 'delete_file', 'deprecate', 'edit_transcript', 'find_notes', 'find_thoughts', 'get', 'get_document', 'get_frame', 'get_message', 'get_report', 'get_transcript',
+      'create_report', 'delete_file', 'deprecate', 'edit_transcript', 'find_thoughts', 'get', 'get_document', 'get_frame', 'get_message', 'get_report', 'get_transcript',
       'list_files', 'list_messages', 'list_projects', 'list_reports', 'name_speakers', 'read_file', 'recall', 'remember', 'save_thought', 'search', 'send_message', 'setup_project',
       'update_message', 'update_report', 'update_thought', 'view_attachment', 'write_file',
     ]);
@@ -56,7 +55,6 @@ describe('MCP endpoint', () => {
     expect(ins).toMatch(/^Tabula keeps each project's files that are not in git/);
     expect(ins).toContain('call setup_project');
     expect(ins).toContain('run `tabula status` before the first `tabula push`');
-    expect(ins).toContain('find_notes');
     expect(ins).toContain('get_transcript');
     expect(ins).toContain('get_document');
     expect(ins).toContain('name them with name_speakers and mention it in the triage');
@@ -121,12 +119,10 @@ describe('MCP endpoint', () => {
   it('serves the project state in recall on request, and lists and reads files', async () => {
     await putFile(db, 'demo', { path: 'docs/handoff/state.md', content: 'Next: ship the CLI', baseSha256: null }, 'cli');
     await setStatePaths(db, 'demo', ['docs/handoff/state.md']);
-    await createNote(db, { title: 'Private note', body: 'not for recall' });
     const client = await connect('/mcp', bearer);
     const full = textOf(await client.callTool({ name: 'recall', arguments: { project: 'demo' } }));
     expect(full).toContain('## Project state\n### docs/handoff/state.md');
     expect(full).toContain('Next: ship the CLI');
-    expect(full).not.toContain('Private note');
     const lean = textOf(await client.callTool({ name: 'recall', arguments: { project: 'demo', include_state: false } }));
     expect(lean).not.toContain('Next: ship the CLI');
     expect(JSON.parse(textOf(await client.callTool({ name: 'list_files', arguments: { project: 'demo' } })))).toMatchObject([
@@ -185,7 +181,6 @@ describe('MCP endpoint', () => {
   it('gives a ref with every record the tools return, and says so in their descriptions', async () => {
     const REF = /^tabula:[0-9a-f]{8}$/;
     await setSyncConfig(db, 'demo', { sync: ['docs/**'], state: [] });
-    await createNote(db, { title: 'Arch notes', body: 'layers' });
     const client = await connect('/mcp', bearer);
     const call = async (name: string, args: Record<string, unknown>) => JSON.parse(textOf(await client.callTool({ name, arguments: WRITE_TOOLS.has(name) ? { ...args, model: 'claude-opus-5-5' } : args })));
 
@@ -196,14 +191,13 @@ describe('MCP endpoint', () => {
     expect(saved.ref).toMatch(REF);
     expect((await call('update_thought', { id: saved.ref, append: 'more' })).ref).toBe(saved.ref);
     expect((await call('find_thoughts', { query: 'ref' }))[0].ref).toBe(saved.ref);
-    expect((await call('find_notes', { query: 'arch' }))[0].ref).toMatch(REF);
     const written = await call('write_file', { project: 'demo', path: 'docs/a.md', content: '# A' });
     expect(written.ref).toMatch(REF);
     expect((await call('list_files', { project: 'demo' }))[0].ref).toBe(written.ref);
 
     const { tools } = await client.listTools();
     for (const name of [
-      'remember', 'save_thought', 'update_thought', 'find_thoughts', 'find_notes', 'search', 'create_report', 'update_report',
+      'remember', 'save_thought', 'update_thought', 'find_thoughts', 'search', 'create_report', 'update_report',
       'list_reports', 'get_report', 'edit_transcript', 'get_frame', 'view_attachment', 'list_files', 'read_file', 'write_file',
     ]) {
       expect(tools.find((t) => t.name === name)!.description, name).toContain('"tabula:xxxxxxxx"');
@@ -254,11 +248,11 @@ describe('MCP endpoint', () => {
     await client.close();
   });
 
-  it('finds the user notes', async () => {
-    const n = await createNote(db, { title: 'Ambient ideas', body: 'pads and drones' });
+  it('has no find_notes tool and its instructions do not mention Notes', async () => {
     const client = await connect('/mcp', bearer);
-    const hits = JSON.parse(textOf(await client.callTool({ name: 'find_notes', arguments: { query: 'drone' } })));
-    expect(hits).toMatchObject([{ id: n.id, title: 'Ambient ideas' }]);
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    expect(names).not.toContain('find_notes');
+    expect(client.getInstructions() ?? '').not.toMatch(/find_notes|Notes|notes, thoughts|for notes too/);
     await client.close();
   });
 

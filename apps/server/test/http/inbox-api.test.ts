@@ -199,7 +199,6 @@ describe('what the narrow token never opens', () => {
     ['POST', '/mcp'],
     ['GET', '/api/projects'],
     ['GET', '/api/reports'],
-    ['GET', '/api/notes'],
     ['GET', '/api/thoughts'],
     ['GET', '/api/memories'],
     ['GET', '/api/dashboard'],

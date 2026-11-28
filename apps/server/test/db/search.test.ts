@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { deleteFile, putFile } from '../../src/domain/files.js';
 import { createMemory, deprecateMemory } from '../../src/domain/memories.js';
-import { createNote } from '../../src/domain/notes.js';
 import { search } from '../../src/domain/search.js';
+import { createThought, HUMAN } from '../../src/domain/thoughts.js';
 import { seedProject, useTestDb } from '../helpers.js';
 
 const db = useTestDb();
@@ -17,10 +17,10 @@ describe('search', () => {
     await seedProject(db, 'beta');
   });
 
-  it('finds global rules, never project memories or notes', async () => {
+  it('finds global rules, never project memories or thoughts', async () => {
     await mem('global', 'Postgres runs on the primary host');
     await mem('alpha', 'Postgres alpha project memory');
-    await createNote(db, { title: 'Postgres note' });
+    await createThought(db, { title: 'Postgres thought' }, HUMAN);
     const hits = await search(db, { query: 'postgres' });
     expect(hits).toMatchObject([{ type: 'memory', project: 'global', kind: 'rule', status: 'active' }]);
     expect(typeof hits[0]!.updated_at).toBe('string');

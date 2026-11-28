@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
-  type AgentContext, agentDeprecate, agentFindNotes, agentFindThoughts, agentGet, agentListFiles, agentListProjects,
+  type AgentContext, agentDeprecate, agentFindThoughts, agentGet, agentListFiles, agentListProjects,
   agentDeleteFile, agentReadFile, agentRecall, agentRemember, agentSaveThought, agentSearch, agentUpdateThought, agentWriteFile,
   agentCreateReport, agentEditTranscript, agentGetFrame, agentGetReport, agentGetDocument, agentGetTranscript, agentListReports, agentNameSpeakers, agentUpdateReport, agentViewAttachment, type AgentImage,
   type AgentBlock, type AgentFileRead,
@@ -248,19 +248,6 @@ export function buildMcpServer(ctx: McpContext): McpServer {
       }),
     },
     (a) => run(() => agentDeleteFile(writing(a.model), a)),
-  );
-
-  server.registerTool(
-    'find_notes',
-    {
-      description: D.find_notes,
-      inputSchema: z.object({
-        query: z.string().optional().describe('Words to look for (prefix match). Omit for the newest notes.'),
-        tag: z.string().optional(),
-        limit: z.number().int().min(1).max(50).default(10),
-      }),
-    },
-    (a) => run(() => agentFindNotes(ctx, a)),
   );
 
   const tagsParam = z.array(z.string()).optional().describe('Free lowercase tags, e.g. topic words.');

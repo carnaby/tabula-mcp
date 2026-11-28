@@ -62,21 +62,16 @@ describe('REST API', () => {
     expect((await call('DELETE', `/api/memories/${v2.id}`)).statusCode).toBe(404);
   });
 
-  it('manages notes with size estimates and shows the recall preview', async () => {
+  it('has no notes routes and shows the recall preview', async () => {
     await call('POST', '/api/projects', { id: 'demo', name: 'Demo' });
-    const n = (await call('POST', '/api/notes', { projectId: 'demo', title: 'Protocol', body: 'one two three four' })).json();
-    expect(n).toMatchObject({ wordCount: 4, tokenEstimate: 5, pinned: false });
-    expect((await call('PATCH', `/api/notes/${n.id}`, { pinned: true })).json()).toMatchObject({ pinned: true });
-    expect((await call('GET', '/api/notes?project=demo')).json()).toMatchObject({ total: 1, items: [{ wordCount: 4 }] });
+    expect((await call('GET', '/api/notes')).statusCode).toBe(404);
 
     const preview = (await call('GET', '/api/recall/demo')).json();
     expect(preview).toMatchObject({ budget: 3000, overBudget: false, trimmed: [] });
     expect(preview.text).toContain('# Tabula · demo · ');
-    expect(preview.text).not.toContain('Protocol'); // notes never go into recall
     expect(preview.tokens).toBeGreaterThan(0);
     expect((await call('GET', '/api/recall/demo?state=0')).statusCode).toBe(200);
 
-    expect((await call('DELETE', `/api/notes/${n.id}`)).statusCode).toBe(204);
     expect((await call('GET', '/api/recall/nope')).statusCode).toBe(404);
   });
 
@@ -140,13 +135,12 @@ describe('REST API', () => {
     expect((await call('PATCH', `/api/thoughts/${a.id}`, { slug: '' })).json()).toMatchObject({ slug: null, version: 1 });
   });
 
-  it('searches memories, notes and thoughts at once and serves the CLAUDE.md snippet', async () => {
+  it('searches memories and thoughts at once and serves the CLAUDE.md snippet', async () => {
     await call('POST', '/api/projects', { id: 'demo', name: 'Demo' });
     await call('POST', '/api/memories', { projectId: 'demo', kind: 'fact', title: 'Suno download cap', body: 'b' });
-    await call('POST', '/api/notes', { projectId: 'demo', title: 'Suno workflow', body: 'x' });
     await call('POST', '/api/thoughts', { title: 'Suno prompts that work', body: 'y' });
     const hits = (await call('GET', '/api/search?q=sun')).json();
-    expect(hits.map((h: { type: string }) => h.type).sort()).toEqual(['memory', 'note', 'thought']);
+    expect(hits.map((h: { type: string }) => h.type).sort()).toEqual(['memory', 'thought']);
     expect((await call('GET', '/api/search?q=')).json()).toEqual([]);
     expect((await call('GET', '/api/projects/demo/snippet')).json().text).toContain('`demo`');
     expect((await call('GET', '/api/projects/demo/snippet')).json().tabulaJson).toContain('"sync"');
@@ -158,14 +152,6 @@ describe('REST API', () => {
     expect(res.statusCode).toBe(500);
     expect(res.json()).toEqual({ error: 'internal', message: 'internal error' });
     expect(res.body).not.toContain('secret');
-  });
-
-  it('keeps notebook notes without a project and lists their tags', async () => {
-    const n = await call('POST', '/api/notes', { title: 'Loose idea', body: 'x', tags: ['Music'] });
-    expect(n.statusCode).toBe(201);
-    expect(n.json()).toMatchObject({ projectId: null, tags: ['music'] });
-    expect((await call('GET', '/api/notes?tag=music')).json()).toMatchObject({ total: 1 });
-    expect((await call('GET', '/api/notes/tags')).json()).toEqual([{ tag: 'music', count: 1 }]);
   });
 
   it('resolves a reference for the UI, ambiguous ones with their candidates', async () => {

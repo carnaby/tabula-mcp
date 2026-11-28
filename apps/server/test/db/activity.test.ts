@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { createClient, createConnection } from '../../src/auth/oauth/store.js';
 import {
-  notes, oauthConnections, projectFileRevisions, projectFiles, reportAttachments, reports, reportTranscripts, thoughtRevisions, thoughts,
+  oauthConnections, projectFileRevisions, projectFiles, reportAttachments, reports, reportTranscripts, thoughtRevisions, thoughts,
 } from '../../src/db/schema.js';
 import { type ActivityItem, type ActivityType, activityPage, collect, mergeActivity } from '../../src/domain/activity.js';
 import { seedProject, useTestDb } from '../helpers.js';
@@ -67,13 +67,8 @@ async function thought(o: { title?: string; by: string; created: string; updated
     .returning();
   return t!;
 }
-async function note(o: { title?: string; project?: string; created: string; updated?: string }) {
-  const [n] = await db
-    .insert(notes)
-    .values({ projectId: o.project ?? null, title: o.title ?? 'Note', createdAt: T(o.created), updatedAt: T(o.updated ?? o.created) })
-    .returning();
-  return n!;
-}
+/** A thought the owner saved: the plain source of events in the paging tests. */
+const human = (o: { title?: string; created: string }) => thought({ by: 'human', ...o });
 
 describe('activity', () => {
   it('shows every source with its author and reference', async () => {
@@ -83,13 +78,11 @@ describe('activity', () => {
     const a = await recording(r.id, 'human', '2026-11-09T09:00:00Z');
     await db.insert(reportTranscripts).values({ attachmentId: a, model: 'large-v3', text: 'Ahoj', segments: [], createdAt: T('2026-11-09T09:30:00Z') });
     const t = await thought({ title: 'Saved from a chat', by: 'claude-ai', created: '2026-11-09T10:00:00Z' });
-    const n = await note({ title: 'Shopping list', project: 'demo', created: '2026-11-09T11:00:00Z' });
 
     const p = await page();
     expect(p.next_before).toBeNull();
     expect(p.days.map((d) => d.date)).toEqual(['2026-11-09']);
     expect(p.days[0]!.items).toEqual([
-      { type: 'note', action: 'New note', ref: refOf(n.id), id: n.id, title: 'Shopping list', project: 'demo', by: 'human', at: '2026-11-09T11:00:00.000Z' },
       { type: 'thought', action: 'Saved thought', ref: refOf(t.id), id: t.id, title: 'Saved from a chat', project: null, by: 'claude-ai', at: '2026-11-09T10:00:00.000Z' },
       {
         type: 'report', action: 'Transcribed', ref: refOf(a), id: r.id, attachment_id: a, title: 'Player freezes', project: 'demo', by: 'worker',
@@ -154,12 +147,12 @@ describe('activity', () => {
   });
 
   it('shows today and yesterday on the first page, in the zone it is given', async () => {
-    await note({ title: 'Today', created: '2026-11-10T08:00:00Z' });
-    await note({ title: 'Yesterday', created: '2026-11-09T12:00:00Z' });
+    await human({ title: 'Today', created: '2026-11-10T08:00:00Z' });
+    await human({ title: 'Yesterday', created: '2026-11-09T12:00:00Z' });
     // 23:30 on 8 November in Bratislava: the day before yesterday there.
-    await note({ title: 'Day before', created: '2026-11-08T22:30:00Z' });
+    await human({ title: 'Day before', created: '2026-11-08T22:30:00Z' });
     // 00:30 on 9 November in Bratislava: yesterday there, the 8th in UTC.
-    await note({ title: 'Just yesterday', created: '2026-11-08T23:30:00Z' });
+    await human({ title: 'Just yesterday', created: '2026-11-08T23:30:00Z' });
 
     const bratislava = await first('2026-11-10T12:00:00Z', { tz: 'Europe/Bratislava' });
     expect(titles(bratislava)).toEqual(['Today', 'Yesterday', 'Just yesterday']);
@@ -173,13 +166,13 @@ describe('activity', () => {
   });
 
   it('has no next_before on the first page when nothing is older', async () => {
-    await note({ title: 'Today', created: '2026-11-10T08:00:00Z' });
+    await human({ title: 'Today', created: '2026-11-10T08:00:00Z' });
     expect(await first('2026-11-10T12:00:00Z')).toMatchObject({ next_before: null });
     expect(await first('2026-11-10T12:00:00Z', { type: 'files' })).toEqual({ days: [], next_before: null });
   });
 
   it('cuts a page at 25 rows and loses and repeats nothing', async () => {
-    for (let i = 0; i < 30; i++) await note({ title: `n${String(i).padStart(2, '0')}`, created: minutes('2026-11-09T10:00:00Z', i) });
+    for (let i = 0; i < 30; i++) await human({ title: `n${String(i).padStart(2, '0')}`, created: minutes('2026-11-09T10:00:00Z', i) });
     const all = Array.from({ length: 30 }, (_, i) => `n${String(29 - i).padStart(2, '0')}`);
 
     const one = await page();
@@ -195,9 +188,9 @@ describe('activity', () => {
   });
 
   it('keeps events with the same time on the same page', async () => {
-    for (let i = 0; i < 22; i++) await note({ title: `new${i}`, created: minutes('2026-11-09T12:00:00Z', i) });
-    for (let i = 0; i < 5; i++) await note({ title: `same${i}`, created: '2026-11-09T10:00:00Z' });
-    for (let i = 0; i < 3; i++) await note({ title: `old${i}`, created: minutes('2026-11-09T08:00:00Z', i) });
+    for (let i = 0; i < 22; i++) await human({ title: `new${i}`, created: minutes('2026-11-09T12:00:00Z', i) });
+    for (let i = 0; i < 5; i++) await human({ title: `same${i}`, created: '2026-11-09T10:00:00Z' });
+    for (let i = 0; i < 3; i++) await human({ title: `old${i}`, created: minutes('2026-11-09T08:00:00Z', i) });
 
     const one = await page();
     // 22 + 5 rows would be 27: the five with one time all go to the next page.
@@ -209,8 +202,8 @@ describe('activity', () => {
   });
 
   it('keeps a page whole when the newest time alone is over the limit', async () => {
-    for (let i = 0; i < 27; i++) await note({ title: `same${i}`, created: '2026-11-09T10:00:00Z' });
-    await note({ title: 'older', created: '2026-11-09T09:00:00Z' });
+    for (let i = 0; i < 27; i++) await human({ title: `same${i}`, created: '2026-11-09T10:00:00Z' });
+    await human({ title: 'older', created: '2026-11-09T09:00:00Z' });
     const one = await page();
     expect(titles(one)).toHaveLength(27);
     expect(one.next_before).toBe('2026-11-09T10:00:00.000Z');
@@ -219,10 +212,10 @@ describe('activity', () => {
 
   it('splits a file batch cut by the row limit: newer files on one page, the rest on the next, none twice', async () => {
     await seedProject(db, 'demo');
-    // Files every 4 minutes (one batch), a note two minutes after each: 30 of both, interleaved.
+    // Files every 4 minutes (one batch), a thought two minutes after each: 30 of both, interleaved.
     for (let i = 0; i < 30; i++) {
       await file('demo', `docs/f${String(i).padStart(2, '0')}.md`, 'cli', minutes('2026-11-09T10:00:00Z', 4 * i));
-      await note({ title: `n${String(i).padStart(2, '0')}`, created: minutes('2026-11-09T10:00:00Z', 4 * i + 2) });
+      await human({ title: `n${String(i).padStart(2, '0')}`, created: minutes('2026-11-09T10:00:00Z', 4 * i + 2) });
     }
     const one = await page();
     const two = await page({ before: T(one.next_before!) });
@@ -233,16 +226,16 @@ describe('activity', () => {
     const paths = [...batch(one).children!, ...batch(two).children!].map((c) => c.path);
     expect(new Set(paths).size).toBe(30);
     expect(batch(one).children!.every((c) => c.path >= 'docs/f06.md')).toBe(true);
-    const noteTitles = [...titles(one), ...titles(two)].filter((t) => t.startsWith('n'));
-    expect(noteTitles).toEqual(Array.from({ length: 30 }, (_, i) => `n${String(29 - i).padStart(2, '0')}`));
+    const thoughtTitles = [...titles(one), ...titles(two)].filter((t) => t.startsWith('n'));
+    expect(thoughtTitles).toEqual(Array.from({ length: 30 }, (_, i) => `n${String(29 - i).padStart(2, '0')}`));
     expect(two.next_before).toBeNull();
     expect(atoms([...one.days, ...two.days].flatMap((d) => d.items))).toEqual(await everything());
   });
 
   it('crosses quiet stretches longer than 14 days in one request', async () => {
-    await note({ title: 'Yesterday', created: '2026-11-09T12:00:00Z' });
-    await note({ title: 'In August', created: '2026-08-01T12:00:00Z' });
-    await note({ title: 'Long ago', created: '2024-01-01T12:00:00Z' });
+    await human({ title: 'Yesterday', created: '2026-11-09T12:00:00Z' });
+    await human({ title: 'In August', created: '2026-08-01T12:00:00Z' });
+    await human({ title: 'Long ago', created: '2024-01-01T12:00:00Z' });
 
     const p = await first('2026-11-10T12:00:00Z');
     expect(titles(p)).toEqual(['Yesterday']);
@@ -254,11 +247,11 @@ describe('activity', () => {
   });
 
   it('is no cut when every event has one time: next_before comes from the scan', async () => {
-    for (let i = 0; i < 27; i++) await note({ title: `same${i}`, created: '2026-11-09T10:00:00Z' });
+    for (let i = 0; i < 27; i++) await human({ title: `same${i}`, created: '2026-11-09T10:00:00Z' });
     const one = await page();
     expect(titles(one)).toHaveLength(27);
     expect(one.next_before).toBeNull();
-    await note({ title: 'Far back', created: '2026-03-01T10:00:00Z' });
+    await human({ title: 'Far back', created: '2026-03-01T10:00:00Z' });
     const two = await page();
     expect(titles(two)).toHaveLength(27);
     // Something older exists: the page ends where the scan ended, not at the time of its events.
@@ -267,7 +260,7 @@ describe('activity', () => {
   });
 
   it('keeps the first page fresh with after, so it and the older pages add up to every event', async () => {
-    for (let i = 0; i < 30; i++) await note({ title: `n${String(i).padStart(2, '0')}`, created: minutes('2026-11-09T10:00:00Z', i) });
+    for (let i = 0; i < 30; i++) await human({ title: `n${String(i).padStart(2, '0')}`, created: minutes('2026-11-09T10:00:00Z', i) });
     const now = T('2026-11-10T06:00:00Z');
     const head = await activityPage(db, { tz: 'UTC', now });
     expect(titles(head)).toHaveLength(25);
@@ -276,7 +269,7 @@ describe('activity', () => {
     expect(titles(older)).toHaveLength(5);
 
     // A newer change arrives. A plain first page would re-cut and drop a row; after= keeps the boundary.
-    await note({ title: 'late', created: '2026-11-10T05:00:00Z' });
+    await human({ title: 'late', created: '2026-11-10T05:00:00Z' });
     const fresh = await activityPage(db, { after: boundary, tz: 'UTC', now });
     expect(titles(fresh)).toHaveLength(26);
     expect(fresh.next_before).toBe(boundary.toISOString());
@@ -297,13 +290,12 @@ describe('activity', () => {
       await file('demo', `docs/f${n}.md`, 'cli', t);
       await report({ title: `r${n}`, created: t });
       await thought({ title: `t${n}`, by: 'human', created: t });
-      await note({ title: `n${n}`, created: t });
     }
     const name = (type: ActivityType, i: number) => {
       const n = String(i).padStart(2, '0');
-      return { files: `docs/f${n}.md`, reports: `r${n}`, thoughts: `t${n}`, notes: `n${n}` }[type];
+      return { files: `docs/f${n}.md`, reports: `r${n}`, thoughts: `t${n}` }[type];
     };
-    for (const type of ['files', 'reports', 'thoughts', 'notes'] as const) {
+    for (const type of ['files', 'reports', 'thoughts'] as const) {
       const one = await first('2026-11-10T06:00:00Z', { type });
       expect([type, titles(one)]).toEqual([type, Array.from({ length: 25 }, (_, i) => name(type, 29 - i))]);
       const two = await page({ type, before: T(one.next_before!) });
@@ -320,15 +312,12 @@ describe('activity', () => {
     await db.insert(reportTranscripts).values({ attachmentId: a, model: 'large-v3', text: 'Ahoj', segments: [], createdAt: T('2026-11-09T09:30:00Z') });
     await thought({ by: 'human', created: '2026-11-09T10:00:00Z' });
     await thought({ title: 'Old', by: 'human', created: '2026-09-01T10:00:00Z' });
-    await note({ created: '2026-11-09T11:00:00Z' });
 
     const actions = async (type: ActivityType) => (await items({ type })).map((i) => i.action);
     expect(await actions('files')).toEqual(['Pushed 1 file']);
     expect(await actions('reports')).toEqual(['Transcribed', 'New report']);
     expect(await actions('thoughts')).toEqual(['Saved thought', 'Saved thought']);
-    expect(await actions('notes')).toEqual(['New note']);
     expect((await page({ type: 'thoughts' })).next_before).toBeNull();
-    expect((await page({ type: 'notes' })).next_before).toBeNull();
   });
 
   it('leaves out archived thoughts and deleted files with their versions', async () => {
@@ -374,7 +363,7 @@ describe('activity', () => {
   });
 
   it('groups days in the time zone it is given', async () => {
-    await note({ title: 'Late', created: '2026-11-08T23:30:00Z' });
+    await human({ title: 'Late', created: '2026-11-08T23:30:00Z' });
     expect((await page({ tz: 'UTC' })).days.map((d) => d.date)).toEqual(['2026-11-08']);
     expect((await page({ tz: 'Europe/Bratislava' })).days.map((d) => d.date)).toEqual(['2026-11-09']);
   });

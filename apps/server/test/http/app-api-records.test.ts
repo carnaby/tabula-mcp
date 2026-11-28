@@ -1,8 +1,7 @@
 import { refOf } from '@tabula/shared/refs';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { notes, reports, thoughts } from '../../src/db/schema.js';
-import { getNote } from '../../src/domain/notes.js';
+import { reports, thoughts } from '../../src/db/schema.js';
 import { getReport } from '../../src/domain/reports.js';
 import { getThought } from '../../src/domain/thoughts.js';
 import { buildApp } from '../../src/http/app.js';
@@ -37,13 +36,10 @@ describe('POST /app-api/v1/thoughts', () => {
 });
 
 describe('POST /app-api/v1/notes', () => {
-  it('saves a note in a project or in none', async () => {
-    const res = await post('/app-api/v1/notes', { title: 'Wi-Fi at the cottage', body: 'Ask the neighbour.', tags: ['cottage'], project: 'beta' });
-    expect(res.statusCode).toBe(201);
-    created(res.json());
-    expect(await getNote(db, res.json().id)).toMatchObject({ projectId: 'beta', title: 'Wi-Fi at the cottage', body: 'Ask the neighbour.', tags: ['cottage'] });
-    const loose = (await post('/app-api/v1/notes', { title: 'Loose', body: '' })).json();
-    expect((await getNote(db, loose.id))!.projectId).toBeNull();
+  it('answers 404 to POST /app-api/v1/notes and saves nothing', async () => {
+    const res = await post('/app-api/v1/notes', { title: 'T', body: 'B' });
+    expect(res.statusCode).toBe(404);
+    expect(await db.select().from(thoughts)).toEqual([]);
   });
 });
 
@@ -67,7 +63,6 @@ describe('POST /app-api/v1/reports', () => {
 
 describe('refusals', () => {
   it.each([
-    ['/app-api/v1/notes', { title: 'T', body: 'b', project: 'nope' }],
     ['/app-api/v1/reports', { project: 'nope' }],
   ])('answers an unknown project of %s with 404 project_not_found', async (url, payload) => {
     const res = await post(url, payload);
@@ -81,17 +76,14 @@ describe('refusals', () => {
     expect(global.json()).toEqual({ error: 'validation_failed', message: expect.any(String), issues: [{ path: 'project', message: expect.any(String) }] });
     expect((await post('/app-api/v1/thoughts', { title: 'T', body: 'b', tag: ['x'] })).json().issues).toEqual([{ path: 'tag', message: 'unknown field' }]);
     expect((await post('/app-api/v1/thoughts', { title: 'T', body: 'b', slug: 'vault' })).json().issues).toEqual([{ path: 'slug', message: 'unknown field' }]);
-    expect((await post('/app-api/v1/notes', { title: 'T', body: 'b', summary: 's' })).json().issues).toEqual([{ path: 'summary', message: 'unknown field' }]);
     expect((await post('/app-api/v1/thoughts', { title: 'T' })).json().issues).toEqual([{ path: 'body', message: expect.any(String) }]);
     expect((await post('/app-api/v1/thoughts', { title: 'x'.repeat(201), body: 'b' })).json()).toMatchObject({ error: 'validation_failed', issues: [{ path: '' }] });
     expect(await db.select().from(thoughts)).toHaveLength(0);
-    expect(await db.select().from(notes)).toHaveLength(0);
   });
 
   it.each<[string, Record<string, unknown>]>([
     ['/app-api/v1/thoughts', { title: `a${NUL}b`, body: 'x' }],
     ['/app-api/v1/thoughts', { title: 'T', body: 'x', tags: [`a${NUL}b`] }],
-    ['/app-api/v1/notes', { title: 'T', body: `a${NUL}b` }],
     ['/app-api/v1/reports', { body: `a${NUL}b` }],
     ['/app-api/v1/reports', { project: `a${NUL}b` }],
   ])('answers a NUL character in %s %j with 400 validation_failed', async (url, payload) => {

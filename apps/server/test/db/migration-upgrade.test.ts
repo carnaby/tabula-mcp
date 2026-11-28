@@ -255,3 +255,25 @@ describe('scope on access tokens (migration 0025)', () => {
     }
   });
 });
+
+describe('playbook slug on thoughts (migration 0028)', () => {
+  it('leaves existing thoughts without a slug and enforces unique slugs from then on', async () => {
+    const name = 'tabula_upgrade_playbook_slug';
+    await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    const url = new URL(upgradeUrl);
+    url.pathname = `/${name}`;
+    const c = postgres(url.href, { max: 1, onnotice: () => {} });
+    try {
+      for (const m of migrations.filter((x) => x.file < '0028')) for (const s of m.statements) await c.unsafe(s);
+      await c`INSERT INTO thoughts (title, source, edited_by) VALUES ('Old', 'human', 'human')`;
+      for (const m of migrations.filter((x) => x.file >= '0028')) for (const s of m.statements) await c.unsafe(s);
+      expect(await c`SELECT slug FROM thoughts`).toEqual([{ slug: null }]);
+      await c`INSERT INTO thoughts (title, source, edited_by, slug) VALUES ('A', 'human', 'human', 'vault')`;
+      await expect(c`INSERT INTO thoughts (title, source, edited_by, slug) VALUES ('B', 'human', 'human', 'vault')`).rejects.toThrow(/thoughts_slug_idx/);
+    } finally {
+      await c.end();
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    }
+  });
+});

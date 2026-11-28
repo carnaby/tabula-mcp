@@ -113,6 +113,8 @@ export const thoughts = pgTable(
     tags: text('tags').array().notNull().default(sql`'{}'::text[]`),
     pinned: boolean('pinned').notNull().default(false),
     archived: boolean('archived').notNull().default(false),
+    /** Playbook slug, called up as tabula:<slug>. Not versioned. The rule lives in @tabula/shared (playbookSlugProblem). */
+    slug: text('slug'),
     source: memorySource('source').notNull(),
     /** Who wrote the current version: 'human' or the agent label. */
     editedBy: text('edited_by').notNull(),
@@ -126,6 +128,11 @@ export const thoughts = pgTable(
   (t) => [
     index('thoughts_search_idx').using('gin', t.search),
     index('thoughts_updated_idx').on(t.archived, t.updatedAt),
+    uniqueIndex('thoughts_slug_idx').on(t.slug).where(sql`${t.slug} IS NOT NULL`),
+    check(
+      'thoughts_slug_form',
+      sql`${t.slug} IS NULL OR (char_length(${t.slug}) BETWEEN 2 AND 40 AND ${t.slug} ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND ${t.slug} ~ '[g-z]' AND ${t.slug} !~ '^[0-9a-f]{8}')`,
+    ),
     check('thoughts_title_len', sql`char_length(${t.title}) between 1 and 200`),
     check('thoughts_body_len', sql`char_length(${t.body}) <= 50000`),
   ],

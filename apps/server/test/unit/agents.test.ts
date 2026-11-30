@@ -83,7 +83,7 @@ describe('roleText', () => {
 
   it('ask, disk and mcp', () => {
     expect(roleText('acme', ask, 'disk')).toBe(
-      'Tabula: project acme has the agents a, b. Before any work ask the user which role to take, or none; read no handoff until they answer. When they name an agent, read docs/handoff/<name>.md and docs/agents/<name>.md, say "Role: <name>" and use these two files at handoff. With no role, read no handoff, write none, and say "Role: none".',
+      'Tabula: project acme has the agents a, b. Before any work ask the user which role to take, or none; read no handoff until they answer. When they name an agent, read docs/handoff/<name>.md and docs/agents/<name>.md, say "Role: <name>" and use these two files at handoff. If they pick an existing agent in a question dialog instead of typing its name, tell them to run /rename <name> so the role holds after /clear. With no role, read no handoff, write none, and say "Role: none".',
     );
     expect(roleText('acme', ask, 'mcp')).toBe(
       'Tabula: project acme has the agents a, b. Before any work ask the user which role to take, or none; read no handoff until they answer. When they name an agent, call recall again with agent: "<name>" and follow its role line. With no role, read no handoff, write none, and say "Role: none".',
@@ -92,7 +92,7 @@ describe('roleText', () => {
 
   it('unknown, disk', () => {
     expect(roleText('acme', { kind: 'unknown', title: 'New-One', name: 'new-one', agents: ['a', 'b'] }, 'disk')).toBe(
-      'Tabula: this session is named "New-One", but project acme has no agent of that name (agents: a, b). Ask the user: a new agent new-one (its files docs/agents/new-one.md and docs/handoff/new-one.md are created at its first handoff), one of the existing agents, or no role. Read no handoff until they answer.',
+      'Tabula: this session is named "New-One", but project acme has no agent of that name (agents: a, b). Ask the user: a new agent new-one (its files docs/agents/new-one.md and docs/handoff/new-one.md are created at its first handoff), one of the existing agents, or no role. Read no handoff until they answer. If they pick an existing agent in a question dialog instead of typing its name, tell them to run /rename <name> so the role holds after /clear.',
     );
   });
 

@@ -68,6 +68,13 @@ export function chooseRole(i: { agents: string[]; title?: string | null; rolesEn
 
 export type RoleClient = 'disk' | 'mcp';
 
+/**
+ * Only a typed answer renames the session (the prompt hook); a pick in a question dialog is a tool result that no hook can
+ * turn into a session title (PostToolUse ignores sessionTitle, Claude Code 2.1.332), so the user renames it.
+ */
+const RENAME_HINT =
+  'If they pick an existing agent in a question dialog instead of typing its name, tell them to run /rename <name> so the role holds after /clear.';
+
 /** The "Tabula:" line a session gets for its role; '' when roles are off. */
 export function roleText(project: string, c: RoleChoice, client: RoleClient): string {
   switch (c.kind) {
@@ -84,14 +91,14 @@ export function roleText(project: string, c: RoleChoice, client: RoleClient): st
     case 'ask': {
       const head = `Tabula: project ${project} has the agents ${c.agents.join(', ')}. Before any work ask the user which role to take, or none; read no handoff until they answer.`;
       return client === 'disk'
-        ? `${head} When they name an agent, read docs/handoff/<name>.md and docs/agents/<name>.md, say "Role: <name>" and use these two files at handoff. With no role, read no handoff, write none, and say "Role: none".`
+        ? `${head} When they name an agent, read docs/handoff/<name>.md and docs/agents/<name>.md, say "Role: <name>" and use these two files at handoff. ${RENAME_HINT} With no role, read no handoff, write none, and say "Role: none".`
         : `${head} When they name an agent, call recall again with agent: "<name>" and follow its role line. With no role, read no handoff, write none, and say "Role: none".`;
     }
     case 'unknown': {
       if (client === 'mcp') throw new Error('roleText: an unknown title never reaches recall over MCP');
       const head = `Tabula: this session is named "${c.title}", but project ${project} has no agent of that name (agents: ${c.agents.join(', ')}).`;
       const create = `a new agent ${c.name} (its files docs/agents/${c.name}.md and docs/handoff/${c.name}.md are created at its first handoff), `;
-      return `${head} Ask the user: ${create}one of the existing agents, or no role. Read no handoff until they answer.`;
+      return `${head} Ask the user: ${create}one of the existing agents, or no role. Read no handoff until they answer. ${RENAME_HINT}`;
     }
   }
 }

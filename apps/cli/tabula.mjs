@@ -13,7 +13,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.1.0';
+export const VERSION = '2.1.1';
 /** 1 MiB, the server's limit for one file. */
 export const MAX_BYTES = 1048576;
 export const DEFAULT_STATE = ['docs/handoff/*.md', '**/docs/handoff/*.md'];
@@ -903,15 +903,27 @@ async function pull(repo, api, { force, hook }) {
   return failed ? 1 : conflicts ? 2 : 0;
 }
 
-async function rm(repo, api, arg) {
-  if (!arg) throw new CliError('usage: tabula rm <path>');
-  const rel = relative(repo.root, resolve(realpathSync(process.cwd()), arg)).split(sep).join('/');
-  if (!isSafeRelPath(rel)) throw new CliError(`${arg} is not a file inside the repository`);
-  const r = await api('DELETE', `${projectPath(repo)}/files?path=${encodeURIComponent(rel)}`);
-  if (r.status === 404) throw new CliError(`${rel} is not in Tabula project ${repo.config.project}`);
-  ok(r, `deleting ${rel}`);
-  out(`deleted ${rel} on the server (restore it in the Tabula UI); the local file is kept`);
-  return 0;
+/** Deletes every given path on the server. All paths are checked first: one outside the repository deletes nothing. */
+async function rm(repo, api, args) {
+  if (args.length === 0) throw new CliError('usage: tabula rm <path>...');
+  const cwd = realpathSync(process.cwd());
+  const rels = args.map((arg) => {
+    const rel = relative(repo.root, resolve(cwd, arg)).split(sep).join('/');
+    if (!isSafeRelPath(rel)) throw new CliError(`${arg} is not a file inside the repository`);
+    return rel;
+  });
+  let missing = 0;
+  for (const rel of new Set(rels)) {
+    const r = await api('DELETE', `${projectPath(repo)}/files?path=${encodeURIComponent(rel)}`);
+    if (r.status === 404) {
+      err(`tabula: ${rel} is not in Tabula project ${repo.config.project}`);
+      missing++;
+      continue;
+    }
+    ok(r, `deleting ${rel}`);
+    out(`deleted ${rel} on the server (restore it in the Tabula UI); the local file is kept`);
+  }
+  return missing ? 1 : 0;
 }
 
 // ------------------------------------------------------------------ login
@@ -1325,7 +1337,7 @@ Usage:
   tabula pull [--force]                download missing and newer files; never deletes local files
   tabula pull --hook                   SessionStart mode: quiet, at most 5 s, always exit 0; names the session's role
   tabula prompt --hook                 UserPromptSubmit mode: answers the role question; no network, always exit 0
-  tabula rm <path>                     delete a file on the server (restorable in the Tabula UI)
+  tabula rm <path>...                  delete files on the server (restorable in the Tabula UI)
   tabula install                       put tabula on PATH (~/.tabula/bin) and print the hooks
   tabula update                        replace this file with the version the server offers
 
@@ -1387,7 +1399,7 @@ export async function main(argv) {
       cmd === 'status' ? await status(repo, api, conn)
       : cmd === 'push' ? await push(repo, api, { force: flags.has('--force') })
       : cmd === 'pull' ? await pull(repo, api, { force: flags.has('--force'), hook: false })
-      : await rm(repo, api, args[0]);
+      : await rm(repo, api, args);
     const v = await newer;
     if (v) err(`tabula: the server offers tabula ${v} (you have ${VERSION}); run tabula update`);
     return code;

@@ -424,6 +424,23 @@ describe('tabula login, status, rm and errors', { timeout: 60_000 }, () => {
     expect((await runCli(['rm', 'docs/nope.md'], { cwd: a, env: env() })).code).toBe(1);
   });
 
+  it('deletes every path given to rm, reports the missing ones and deletes nothing when a path is outside the repository', async () => {
+    const a = makeRepo(tempDir('tabula-rm-'), cfg, { 'docs/a.md': 'a', 'docs/b.md': 'b', 'docs/c.md': 'c' });
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+
+    const outside = await runCli(['rm', 'docs/a.md', '../elsewhere.md'], { cwd: a, env: env() });
+    expect(outside.code).toBe(1);
+    expect(outside.stderr).toMatch(/\.\.\/elsewhere\.md is not a file inside the repository/);
+    expect(await serverPaths()).toEqual(['docs/a.md', 'docs/b.md', 'docs/c.md']);
+
+    const rm = await runCli(['rm', 'docs/a.md', 'docs/nope.md', 'docs/b.md'], { cwd: a, env: env() });
+    expect(rm.code).toBe(1);
+    expect(rm.stdout).toMatch(/deleted docs\/a\.md/);
+    expect(rm.stdout).toMatch(/deleted docs\/b\.md/);
+    expect(rm.stderr).toMatch(/docs\/nope\.md is not in Tabula project demo/);
+    expect(await serverPaths()).toEqual(['docs/c.md']);
+  });
+
   it('fails with exit 1 outside a repository, without .tabula.json, without credentials or with an unknown option', async () => {
     const plain = tempDir('tabula-p-');
     const outside = await runCli(['push'], { cwd: plain, env: { ...env(), GIT_CEILING_DIRECTORIES: dirname(plain) } });

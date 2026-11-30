@@ -66,7 +66,7 @@ A repository opts in with a `.tabula.json` in its root, committed:
 | `tabula status` | new, changed, newer on the server, conflicts, missing here, deleted on the server |
 | `tabula push [--force]` | uploads new and changed files; never deletes; warns before uploading more than 100 new files |
 | `tabula pull [--force]` | writes missing files and updates unchanged copies, state files first; a file that cannot be written is reported and skipped; never deletes local files |
-| `tabula rm <path>` | deletes a file on the server (restorable in the UI) |
+| `tabula rm <path>...` | deletes files on the server (restorable in the UI); a path outside the repository deletes nothing |
 | `tabula pull --hook` | for the SessionStart hook: silent without `.tabula.json` or a login, at most 5 seconds (when time runs out it keeps what it restored and says how many files are missing), always exit 0 |
 | `tabula prompt --hook` | for the UserPromptSubmit hook: turns your answer to the role question into the session's name and role (see [Agent roles](#agent-roles)); no network, always exit 0 |
 | `tabula login <url>` · `install` · `update` | sign in through the browser (an app connection for `/api`, kept in `~/.tabula/config.json` and renewed by itself; `--no-browser` only prints the address to open on the same computer; `TABULA_URL` in the environment overrides the saved address), PATH shims and the hook snippet, self-update |

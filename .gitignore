@@ -9,3 +9,5 @@ apps/cli/__pycache__/
 data/
 .claude/settings.local.json
 .claude/worktrees/
+# Public repository: Claude Code project settings stay local (settings.local.json).
+.claude/settings.json

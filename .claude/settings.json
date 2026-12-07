@@ -1,0 +1,33 @@
+{
+  "deniedMcpServers": [
+    { "serverName": "claude.ai Claude Docs" },
+    { "serverName": "claude.ai Fornax" },
+    { "serverName": "claude.ai Suno" },
+    { "serverName": "claude.ai prever firmu" },
+    { "serverName": "claude.ai carnaby.sk" },
+    { "serverName": "claude.ai limen" },
+    { "serverName": "claude.ai patchbay" },
+    { "serverName": "claude.ai Google Docs" },
+    { "serverName": "claude.ai Figma" },
+    { "serverName": "claude.ai Omnistra" },
+    { "serverName": "claude.ai Google Drive" },
+    { "serverName": "claude.ai Gmail" },
+    { "serverName": "claude.ai Google Calendar" },
+    { "serverName": "claude-artifacts" }
+  ],
+  "enabledPlugins": {
+    "cowork-plugin-management@synced": false
+  },
+  "permissions": {
+    "allow": [
+      "ClaudeInChromeDomain(localhost:3155)",
+      "ClaudeInChromeDomain(127.0.0.1:3101)"
+    ],
+    "deny": ["Artifact", "ArtifactComments", "ArtifactData"]
+  },
+  "skillOverrides": {
+    "artifact-design": "off",
+    "artifact-diagramming": "off",
+    "artifact-capabilities": "off"
+  }
+}

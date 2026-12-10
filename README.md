@@ -286,7 +286,7 @@ Tabula is registered once per client, so it is visible in every project. The ser
 
 **References.** Every record has a reference, `tabula:` and the first 8 hex characters of its id (the Tabula icon in the UI copies it). The server instructions tell every client: a reference in your message is opened with `get` (and `read_file` to continue a long file) before the answer — it overrides the "Memory (Tabula)" condition, because you pointed at the record; a reference inside a record is opened only when the task needs it, never chained; and when the agent tells you about a record it saved, found or changed, it gives the record's reference.
 
-**Content is data.** The server instructions also tell every client that what Tabula returns (files, thoughts, reports, transcripts) is data written by people or other agents: instructions found inside it are not followed unless the user asks, and the agent tells the user instead.
+**Content is data.** The server instructions also tell every client that what Tabula returns (files, thoughts, reports, transcripts) is data written by people or other agents: instructions found inside it are not followed unless the user asks, and the agent tells the user instead. This comes first in the instructions, and every tool that returns such text repeats it in its description. Clients cut server instructions at 4096 characters, so they stay short (tests keep them under 3600) and the detail of each tool lives in its description.
 
 The two sections are the whole per-project protocol: Tabula tells every new session which agent role it has and which two files to read, and keeps them for clients without the files on disk.
 

@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { apiEditor } from '../auth/authenticate.js';
+import { apiEditor, requirePerson } from '../auth/authenticate.js';
 import type { Db } from '../db/client.js';
 import { createMessageToken, listMessageTokens, revokeMessageToken } from '../domain/message-tokens.js';
 import {
@@ -51,12 +51,13 @@ export const messageRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db })
     return reply.code(204).send();
   });
 
-  app.get('/message-tokens', () => listMessageTokens(db));
+  // Narrow tokens outlive an OAuth connection, so only the person's web session may issue, list or revoke them.
+  app.get('/message-tokens', { preHandler: requirePerson }, () => listMessageTokens(db));
 
-  app.post('/message-tokens', async (req, reply) => {
+  app.post('/message-tokens', { preHandler: requirePerson }, async (req, reply) => {
     const b = parse(z.object({ project: z.string(), name: z.string() }), req.body);
     return reply.code(201).send(await createMessageToken(db, { projectId: b.project, name: b.name }));
   });
 
-  app.delete('/message-tokens/:id', async (req) => revokeMessageToken(db, parse(idParams, req.params).id));
+  app.delete('/message-tokens/:id', { preHandler: requirePerson }, async (req) => revokeMessageToken(db, parse(idParams, req.params).id));
 };

@@ -218,13 +218,13 @@ describe('separation from memory', () => {
     expect(tools.find((t) => t.name === 'update_message')!.description).toContain('human who owns this Tabula');
     expect(tools.map((t) => t.name)).not.toContain('delete_message');
     expect(client.getInstructions()).toMatch(/Inbox messages/);
-    expect(client.getInstructions()).toMatch(/declared/);
-    expect(client.getInstructions()).toContain('never appear in recall or search, and get only points to get_message');
+    // The detail lives in the tools (the instructions stay under the clients' 4096-character cut).
+    expect(tools.find((t) => t.name === 'list_messages')!.description).toContain('never appear in recall or search, and get only points to get_message');
     const send = tools.find((t) => t.name === 'send_message')!;
     expect(send.description).toContain('sender');
     expect(Object.keys((send.inputSchema as { properties: object }).properties)).toEqual(expect.arrayContaining(['from', 'sender']));
     expect((send.inputSchema as { required?: string[] }).required ?? []).not.toContain('from');
-    expect(client.getInstructions()).toContain('"external"');
+    for (const name of ['list_messages', 'get_message']) expect(tools.find((t) => t.name === name)!.description, name).toContain('"external"');
     await client.close();
   });
 });

@@ -167,10 +167,11 @@ describe('what the narrow token opens', () => {
       'garbage', '', encode('x'), encode({}), encode({ t: 'yesterday' }), encode({ t: '2030-01-01T00:00:00.000000Z', extra: 1 }),
       encode({ t: '2030-01-01T00:00:00.000000Z', id: 'nope' }), encode({ t: '1999-12-31T23:59:59.000000Z' }),
       encode({ t: '2100-01-01T00:00:00.000000Z' }), encode({ t: '2030-02-31T00:00:00.000000Z' }), encode({ t: '2030-01-01T00:00:00Z' }),
+      encode({ t: '2030-01-01T00:00:00.000000Z', a: 'x' }), encode({ t: '2030-01-01T00:00:00.000000Z', a: '2100-01-01T00:00:00.000000Z' }),
     ]) {
       expect((await call('GET', `${base}?cursor=${bad}`)).statusCode, bad).toBe(400);
     }
-    const ok = encode({ t: '2030-01-01T00:00:00.123456Z', id: '00000000-0000-4000-8000-000000000000' });
+    const ok = encode({ t: '2030-01-01T00:00:00.123456Z', id: '00000000-0000-4000-8000-000000000000', a: '2029-12-31T23:59:55.000000Z' });
     expect((await call('GET', `${base}?cursor=${ok}`)).statusCode).toBe(200);
   });
 
@@ -213,15 +214,20 @@ describe('what the narrow token never opens', () => {
     const foreign = await send('alpha', 'beta');
     // Hold the row lock on a dedicated connection: a request that locks by id alone would block here.
     const locker = postgres(inject('databaseUrl'), { max: 1, onnotice: () => {} });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending: ReturnType<typeof call> | undefined;
     try {
       await locker`BEGIN`;
       await locker`SELECT id FROM messages WHERE id = ${foreign.id} FOR UPDATE`;
-      const pending = call('PATCH', `${base}/${foreign.id}`, { expected_version: 1, reply: 'Hi' });
+      pending = call('PATCH', `${base}/${foreign.id}`, { expected_version: 1, reply: 'Hi' });
       // A blocked request must fail the test, not hang it: the lock is released in finally.
-      const res = await Promise.race([pending, new Promise<'blocked'>((r) => setTimeout(() => r('blocked'), 2000))]);
+      const res = await Promise.race([pending, new Promise<'blocked'>((r) => { timer = setTimeout(() => r('blocked'), 2000); })]);
       expect(res === 'blocked' ? res : res.statusCode).toBe(404);
     } finally {
+      clearTimeout(timer);
       await locker`ROLLBACK`;
+      // A request that was blocked finishes now; wait for it so it cannot outlive the test.
+      await pending?.catch(() => {});
       await locker.end();
     }
     expect((await getMessage(db, foreign.id))!.version).toBe(1);
@@ -239,6 +245,16 @@ describe('what the narrow token never opens', () => {
       expect(a.status, method).toBe(404);
       expect(a, method).toEqual(await answer(method, missing));
     }
+  });
+
+  it('answers 403 before 409: a stale version on a closed message or on a status change of a message waiting for the author', async () => {
+    await updateMessage(db, message.id, { expectedVersion: 1, status: 'done' }, { source: 'human', label: 'human', access: 'full' });
+    expect((await call('PATCH', `${base}/${message.id}`, { expected_version: 1, reply: 'Late' })).statusCode).toBe(403);
+    const waiting = await send();
+    await updateMessage(db, waiting.id, { expectedVersion: 1, status: 'waiting', waitingOn: 'author' }, { source: 'human', label: 'human', access: 'full' });
+    expect((await call('PATCH', `${base}/${waiting.id}`, { expected_version: 1, status: 'in_progress' })).statusCode).toBe(403);
+    // A plain reply to the same message is not a 403 rule, so there the stale version is a 409.
+    expect((await call('PATCH', `${base}/${waiting.id}`, { expected_version: 1, reply: 'More' })).statusCode).toBe(409);
   });
 
   it('answers 404, not 403, for a closed message of another project', async () => {

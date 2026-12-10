@@ -1,8 +1,8 @@
 import { asc, eq, sql } from 'drizzle-orm';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { messages } from '../../src/db/schema.js';
 import {
-  createMessage, deleteMessage, findMessageByRef, getMessage, inboxFeed, listMessageEvents, listMessageHeaders, type Message, type MessageActor,
+  createMessage, deleteMessage, type FeedCursor, findMessageByRef, getMessage, inboxFeed, listMessageEvents, listMessageHeaders, type Message, type MessageActor,
   messageCounts, messageDetailView, messageSummaryView, pageMessages, updateMessage,
 } from '../../src/domain/messages.js';
 import { seedProject, useTestDb } from '../helpers.js';
@@ -12,6 +12,16 @@ const editor = { source: 'agent' as const, label: 'test-agent' };
 const full: MessageActor = { source: 'agent', label: 'test-agent', access: 'full' };
 const narrow: MessageActor = { source: 'agent', label: 'token:reader', access: 'inbox', project: 'beta' };
 const NUL = String.fromCharCode(0);
+/** Runs `fn` with this process's clock a year ahead, so that anything taking its time from the process instead of the database shows. */
+async function withClockAhead<T>(fn: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(Date.now() + 365 * 24 * 3_600_000);
+  try {
+    return await fn();
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 beforeEach(async () => {
   await seedProject(db, 'alpha');
@@ -281,11 +291,12 @@ describe('reading', () => {
     const a = await send();
     const b = await send({ title: 'B' });
     await send({ to: 'alpha', from: 'beta' });
-    const first = await inboxFeed(db, 'beta');
+    const realNow = Date.now();
+    const first = await withClockAhead(() => inboxFeed(db, 'beta'));
     expect(first.items.map((m) => m.id)).toEqual([a.id, b.id]);
     expect(first.truncated).toBe(false);
     // The database clock, five seconds back; this process's clock is never read.
-    expect(Math.abs(first.nextSince.getTime() - (Date.now() - 5000))).toBeLessThan(3000);
+    expect(Math.abs(first.nextSince.getTime() - (realNow - 5000))).toBeLessThan(3000);
     expect(first.nextCursor.id).toBeUndefined();
     expect(Date.parse(first.nextCursor.t)).toBe(first.nextSince.getTime());
     // Backdated, so only the change itself can bring the message back into the feed.
@@ -324,13 +335,21 @@ describe('reading', () => {
       UPDATE messages m SET updated_at = timestamptz '2030-01-01 00:00:00+00' + r.n * interval '1 microsecond'
       FROM (SELECT id, row_number() OVER (ORDER BY id) AS n FROM messages) r WHERE m.id = r.id`);
     const seen: string[] = [];
+    const cursors: FeedCursor[] = [];
     let from: Parameters<typeof inboxFeed>[2];
     for (let i = 0; i < 5; i += 1) {
       const page = await inboxFeed(db, 'beta', from);
       seen.push(...page.items.map((m) => m.id));
+      cursors.push(page.nextCursor);
       if (!page.truncated) break;
       from = page.nextCursor;
     }
+    // The anchor is taken on the first truncated page, travels with every truncated cursor and the last cursor returns to it.
+    expect(cursors).toHaveLength(3);
+    const anchor = cursors[0]!.a!;
+    expect(anchor).toMatch(/\.\d{6}Z$/);
+    expect(cursors[1]).toMatchObject({ a: anchor, id: expect.any(String) });
+    expect(cursors[2]).toEqual({ t: anchor });
     expect(seen).toHaveLength(450);
     expect(new Set(seen).size).toBe(450);
     const ordered = await db.select({ id: messages.id }).from(messages).orderBy(asc(messages.updatedAt), asc(messages.id));
@@ -340,7 +359,8 @@ describe('reading', () => {
   it('takes the time of a change from the database', async () => {
     const m = await send();
     await db.update(messages).set({ updatedAt: new Date(Date.now() - 3_600_000) }).where(eq(messages.id, m.id));
-    const changed = await move((await getMessage(db, m.id))!, { reply: 'Changed' });
+    const current = (await getMessage(db, m.id))!;
+    const changed = await withClockAhead(() => move(current, { reply: 'Changed' }));
     const [row] = await db.execute<{ ms: string }>(sql`SELECT (extract(epoch FROM now() - ${changed.updatedAt.toISOString()}::timestamptz) * 1000)::text AS ms`);
     expect(Math.abs(Number(row!.ms))).toBeLessThan(5000);
   });

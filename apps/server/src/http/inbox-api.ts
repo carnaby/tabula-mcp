@@ -14,17 +14,15 @@ const idParams = z.object({ id: z.uuid() });
 const SINCE_MIN = Date.UTC(2000, 0, 1);
 const SINCE_MAX = Date.UTC(2100, 0, 1);
 /** The cursor is opaque to clients: base64url of this JSON. Its time keeps microseconds, which `since` cannot. */
-const cursorBody = z.strictObject({
-  t: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/)
-    .refine((t) => {
-      const ms = Date.parse(t.slice(0, 23) + 'Z');
-      // The round trip rejects dates JavaScript would roll over (February 31), which the database refuses.
-      return ms >= SINCE_MIN && ms < SINCE_MAX && new Date(ms).toISOString() === t.slice(0, 23) + 'Z';
-    }, { error: 'cursor time must be a real date in the years 2000 to 2099' }),
-  id: z.uuid().optional(),
-});
+const cursorTime = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/)
+  .refine((t) => {
+    const ms = Date.parse(t.slice(0, 23) + 'Z');
+    // The round trip rejects dates JavaScript would roll over (February 31), which the database refuses.
+    return ms >= SINCE_MIN && ms < SINCE_MAX && new Date(ms).toISOString() === t.slice(0, 23) + 'Z';
+  }, { error: 'cursor time must be a real date in the years 2000 to 2099' });
+const cursorBody = z.strictObject({ t: cursorTime, id: z.uuid().optional(), a: cursorTime.optional() });
 const encodeCursor = (c: FeedCursor): string => Buffer.from(JSON.stringify(c)).toString('base64url');
 const cursorParam = z.string().max(200).transform((raw, ctx) => {
   let json: unknown;

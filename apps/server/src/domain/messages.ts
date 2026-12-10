@@ -251,8 +251,10 @@ export async function pageMessages(
  * Where a feed page continues. `t` is a timestamp as UTC text with microseconds (Postgres keeps microseconds, a JS Date
  * only milliseconds, and a cut-off value would return the same rows again). With `id` the page starts after that
  * (updated_at, id); without it, at `t` itself (the overlap for changes that commit late, so items can repeat).
+ * `a` (only with `id`) is the anchor: the overlap time of the first truncated page. A truncated page has no overlap of
+ * its own, so the last page returns to the anchor and a change committed late during the paging is not lost.
  */
-export type FeedCursor = { t: string; id?: string };
+export type FeedCursor = { t: string; id?: string; a?: string };
 
 const FEED_TIME_SQL = (col: SQL | typeof messages.updatedAt) =>
   sql<string>`to_char((${col}) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
@@ -261,6 +263,13 @@ const FEED_TIME_SQL = (col: SQL | typeof messages.updatedAt) =>
 export async function inboxFeed(
   db: Db, project: string, from?: Date | FeedCursor,
 ): Promise<{ items: Message[]; nextSince: Date; nextCursor: FeedCursor; truncated: boolean }> {
+  // The database clock, like updated_at (this server's clock may differ), read before the rows so that the overlap
+  // never shrinks by the time the query takes. A cursor with an id continues a truncated run and keeps its anchor.
+  const carried = from && !(from instanceof Date) && from.id ? (from.a ?? null) : null;
+  const overlap = sql`now() - ${FEED_OVERLAP_MS}::int * interval '1 millisecond'`;
+  const [clock] = await db.execute<{ now_t: string; final_t: string }>(
+    sql`SELECT ${FEED_TIME_SQL(overlap)} AS now_t, ${FEED_TIME_SQL(sql`least(${carried}::timestamptz, ${overlap})`)} AS final_t`,
+  );
   const start: SQL | undefined =
     !from ? undefined
     : from instanceof Date ? gte(messages.updatedAt, from)
@@ -277,12 +286,9 @@ export async function inboxFeed(
   const items: Message[] = page.map(({ updatedAtExact: _exact, ...m }) => m);
   if (truncated) {
     const last = page.at(-1)!;
-    return { items, truncated, nextSince: last.updatedAt, nextCursor: { t: last.updatedAtExact, id: last.id } };
+    return { items, truncated, nextSince: last.updatedAt, nextCursor: { t: last.updatedAtExact, id: last.id, a: carried ?? clock!.now_t } };
   }
-  // The database clock, like updated_at: this server's clock may differ.
-  const [row] = await db.execute<{ t: string }>(sql`SELECT ${FEED_TIME_SQL(sql`now() - ${FEED_OVERLAP_MS}::int * interval '1 millisecond'`)} AS t`);
-  const t = row!.t;
-  return { items, truncated, nextSince: new Date(`${t.slice(0, 23)}Z`), nextCursor: { t } };
+  return { items, truncated, nextSince: new Date(`${clock!.now_t.slice(0, 23)}Z`), nextCursor: { t: clock!.final_t } };
 }
 
 /**

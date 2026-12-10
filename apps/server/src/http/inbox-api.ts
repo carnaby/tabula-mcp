@@ -58,6 +58,10 @@ export const inboxApiRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db }
   const tokens = new WeakMap<FastifyRequest, InboxToken>();
   const tokenOf = (req: FastifyRequest) => tokens.get(req)!;
 
+  // Bodies are JSON only: without this, Fastify's default text/plain parser would hand the handler a string (400)
+  // instead of refusing the type (415), as the README and the App API do.
+  app.removeContentTypeParser('text/plain');
+
   // Before the body is read: only a valid token gets that far.
   app.addHook('onRequest', async (req, reply) => {
     const raw = bearerToken(req);

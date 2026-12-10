@@ -440,6 +440,12 @@ describe('malformed input', () => {
     });
     expect(res.statusCode).toBe(415);
     expect(res.json()).toMatchObject({ error: 'bad_request' });
+    // Plain text too: Fastify parses it by default, and the body would reach the handler as a string.
+    const text = await app.inject({
+      method: 'PATCH', url: `${base}/${message.id}`, payload: '{"expected_version":1,"reply":"x"}',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'text/plain' },
+    });
+    expect(text.statusCode).toBe(415);
     expect((await app.inject({ method: 'GET', url: base })).headers['www-authenticate']).toBe('Bearer');
   });
 

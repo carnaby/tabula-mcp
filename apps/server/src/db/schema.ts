@@ -432,6 +432,11 @@ export const messages = pgTable(
     createdByModel: text('created_by_model'),
     closedAt: timestamp('closed_at', { withTimezone: true }),
     ...timestamps,
+    // The Inbox feed compares updated_at across writers, so a change takes the database's clock, never this process's.
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => sql`clock_timestamp()`),
   },
   (t) => [
     index('messages_to_status_idx').on(t.toProject, t.status),

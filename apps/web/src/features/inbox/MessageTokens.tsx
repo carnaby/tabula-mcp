@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api } from '../../api';
 import { copyText } from '../../format';
 import { useQuery } from '../../hooks/data';
+import { needsFreshAuth, useFreshAuth } from '../../hooks/freshAuth';
 import type { Project } from '../../types';
 import { Alert, Badge, Button, Field, Input, useConfirm, useToast } from '../../ui';
 import { ProjectSelect, TimeAgo } from '../common';
@@ -11,6 +12,7 @@ export function MessageTokens({ projects }: { projects: Project[] | undefined })
   const tokens = useQuery((s) => api.messageTokens(s), []);
   const notify = useToast();
   const { confirm } = useConfirm();
+  const askFreshAuth = useFreshAuth('#/inbox');
   const [project, setProject] = useState('');
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -24,7 +26,8 @@ export function MessageTokens({ projects }: { projects: Project[] | undefined })
       setName('');
       tokens.reload();
     } catch (e) {
-      notify((e as Error).message, { tone: 'danger' });
+      if (needsFreshAuth(e)) await askFreshAuth('Creating an Inbox token');
+      else notify((e as Error).message, { tone: 'danger' });
     } finally {
       setBusy(false);
     }

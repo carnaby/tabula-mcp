@@ -1,14 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { refOf } from '@tabula/shared/refs';
-import { createMessageToken } from '../../src/domain/message-tokens.js';
+import { createMessageToken, listMessageTokens } from '../../src/domain/message-tokens.js';
 import { createMessage, getMessage, type Message, updateMessage } from '../../src/domain/messages.js';
 import { memories, messages } from '../../src/db/schema.js';
 import { buildApp } from '../../src/http/app.js';
-import { seedProject, TEST_PUBLIC_URL, testConfig, useTestDb } from '../helpers.js';
+import { seedProject, TEST_PUBLIC_URL, TEST_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
 import { signedInCookie } from '../oauth-flow.js';
 
 const db = useTestDb();
+useTestTokens(db);
 let app: FastifyInstance;
 let message: Message;
 /** The web UI: its session cookie, sent from Tabula's own origin. */
@@ -93,6 +94,34 @@ describe('/api/messages', () => {
 });
 
 describe('/api/message-tokens', () => {
+  it.each([
+    ['GET', '/api/message-tokens'],
+    ['POST', '/api/message-tokens'],
+    ['DELETE', '/api/message-tokens/00000000-0000-4000-8000-000000000000'],
+  ] as const)('is for the web session only: an /api OAuth token gets 403 on %s %s', async (method, url) => {
+    const res = await app.inject({
+      method, url, headers: { authorization: `Bearer ${TEST_TOKEN}` }, ...(method === 'POST' && { payload: { project: 'beta', name: 'reader' } }),
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ error: 'forbidden' });
+    expect(await listMessageTokens(db)).toEqual([]);
+  });
+
+  it('needs a passkey check from the last 5 minutes to issue a token, but not to list or revoke', async () => {
+    const stale = { cookie: await signedInCookie(db, { verifiedAgoMs: 10 * 60_000 }), origin: TEST_PUBLIC_URL };
+    const create = (headers: Record<string, string>) =>
+      app.inject({ method: 'POST', url: '/api/message-tokens', headers, payload: { project: 'beta', name: 'reader' } });
+    const refused = await create(stale);
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json()).toMatchObject({ error: 'fresh_auth_required' });
+    expect(await listMessageTokens(db)).toEqual([]);
+    const fresh = await create({ cookie: await signedInCookie(db, { verifiedAgoMs: 60_000 }), origin: TEST_PUBLIC_URL });
+    expect(fresh.statusCode).toBe(201);
+    const { token } = fresh.json();
+    expect((await app.inject({ method: 'GET', url: '/api/message-tokens', headers: stale })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'DELETE', url: `/api/message-tokens/${token.id}`, headers: stale })).statusCode).toBe(200);
+  });
+
   it('shows the value once and lists only the metadata', async () => {
     const created = await call('POST', '/api/message-tokens', { project: 'beta', name: 'reader' });
     expect(created.statusCode).toBe(201);

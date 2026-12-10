@@ -1,10 +1,15 @@
 import { sql } from 'drizzle-orm';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createMessageToken, listMessageTokens, revokeMessageToken } from '../../src/domain/message-tokens.js';
+import postgres from 'postgres';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
+import { authenticateMessageToken, createMessageToken, listMessageTokens, revokeMessageToken } from '../../src/domain/message-tokens.js';
 import { createMessage, getMessage, listMessageEvents, type Message, updateMessage } from '../../src/domain/messages.js';
 import { buildApp } from '../../src/http/app.js';
-import { seedProject, TEST_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
+import { seedProject, TEST_PUBLIC_URL, TEST_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
+import { signedInCookie } from '../oauth-flow.js';
 
 const db = useTestDb();
 useTestTokens(db);
@@ -87,6 +92,32 @@ describe('narrow token issuing', () => {
   });
 });
 
+describe('last use of the token', () => {
+  /** The database with a count of the UPDATE statements started through it. */
+  const counting = () => {
+    const seen = { updates: 0 };
+    const proxy = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === 'update') seen.updates += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    return { seen, proxy };
+  };
+
+  it('writes only when the recorded time is older than the step', async () => {
+    const { seen, proxy } = counting();
+    const t0 = new Date('2030-01-01T00:00:00Z');
+    await authenticateMessageToken(proxy, token, t0);
+    expect(seen.updates).toBe(1);
+    await authenticateMessageToken(proxy, token, new Date(t0.getTime() + 60_000));
+    expect(seen.updates).toBe(1);
+    expect((await listMessageTokens(db))[0]!.last_used_at).toBe(t0.toISOString());
+    await authenticateMessageToken(proxy, token, new Date(t0.getTime() + 6 * 60_000));
+    expect(seen.updates).toBe(2);
+  });
+});
+
 describe('what the narrow token opens', () => {
   it('lists open messages of its project with the agreed fields and no text', async () => {
     await send('alpha', 'beta');
@@ -108,6 +139,40 @@ describe('what the narrow token opens', () => {
     expect(item).toMatchObject({ from: 'author', via: 'klara' });
     expect(item).not.toHaveProperty('sender');
     expect((await call('GET', `${base}/${own.id}`)).json()).toMatchObject({ from: 'author', via: 'klara' });
+  });
+
+  it('returns a cursor next to next_since and pages with it', async () => {
+    const first = (await call('GET', base)).json();
+    expect(JSON.parse(Buffer.from(first.next_cursor, 'base64url').toString())).toEqual({ t: expect.stringMatching(/\.\d{6}Z$/) });
+    // Within the overlap the message comes back.
+    expect((await call('GET', `${base}?cursor=${first.next_cursor}`)).json().items.map((m: { id: string }) => m.id)).toEqual([message.id]);
+    // 201 more, all within one millisecond in 2030: two pages, nothing twice.
+    await db.execute(sql`INSERT INTO messages (to_project, from_project, type, title, body, source, created_by, updated_at)
+      SELECT 'beta', 'alpha', 'request', 'M' || n, 'Text', 'agent', 'test', timestamptz '2030-01-01 00:00:00+00' + n * interval '1 microsecond'
+      FROM generate_series(1, 201) n`);
+    const page1 = (await call('GET', `${base}?since=2030-01-01T00:00:00Z`)).json();
+    expect(page1).toMatchObject({ truncated: true, next_since: expect.any(String) });
+    expect(page1.items).toHaveLength(200);
+    const page2 = (await call('GET', `${base}?cursor=${page1.next_cursor}`)).json();
+    expect(page2.truncated).toBe(false);
+    expect(page2.items).toHaveLength(1);
+    expect(page2.items[0].title).toBe('M201');
+  });
+
+  it('answers 400 for a cursor together with since, and for a bad cursor', async () => {
+    const { next_cursor: cursor } = (await call('GET', base)).json();
+    expect((await call('GET', `${base}?cursor=${cursor}&since=2030-01-01T00:00:00Z`)).statusCode).toBe(400);
+    const encode = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    for (const bad of [
+      'garbage', '', encode('x'), encode({}), encode({ t: 'yesterday' }), encode({ t: '2030-01-01T00:00:00.000000Z', extra: 1 }),
+      encode({ t: '2030-01-01T00:00:00.000000Z', id: 'nope' }), encode({ t: '1999-12-31T23:59:59.000000Z' }),
+      encode({ t: '2100-01-01T00:00:00.000000Z' }), encode({ t: '2030-02-31T00:00:00.000000Z' }), encode({ t: '2030-01-01T00:00:00Z' }),
+      encode({ t: '2030-01-01T00:00:00.000000Z', a: 'x' }), encode({ t: '2030-01-01T00:00:00.000000Z', a: '2100-01-01T00:00:00.000000Z' }),
+    ]) {
+      expect((await call('GET', `${base}?cursor=${bad}`)).statusCode, bad).toBe(400);
+    }
+    const ok = encode({ t: '2030-01-01T00:00:00.123456Z', id: '00000000-0000-4000-8000-000000000000', a: '2029-12-31T23:59:55.000000Z' });
+    expect((await call('GET', `${base}?cursor=${ok}`)).statusCode).toBe(200);
   });
 
   it('filters by time', async () => {
@@ -145,6 +210,29 @@ describe('what the narrow token never opens', () => {
     expect((await getMessage(db, foreign.id))!.version).toBe(1);
   });
 
+  it('does not wait for the lock on a message of another project', { timeout: 5000 }, async () => {
+    const foreign = await send('alpha', 'beta');
+    // Hold the row lock on a dedicated connection: a request that locks by id alone would block here.
+    const locker = postgres(inject('databaseUrl'), { max: 1, onnotice: () => {} });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending: ReturnType<typeof call> | undefined;
+    try {
+      await locker`BEGIN`;
+      await locker`SELECT id FROM messages WHERE id = ${foreign.id} FOR UPDATE`;
+      pending = call('PATCH', `${base}/${foreign.id}`, { expected_version: 1, reply: 'Hi' });
+      // A blocked request must fail the test, not hang it: the lock is released in finally.
+      const res = await Promise.race([pending, new Promise<'blocked'>((r) => { timer = setTimeout(() => r('blocked'), 2000); })]);
+      expect(res === 'blocked' ? res : res.statusCode).toBe(404);
+    } finally {
+      clearTimeout(timer);
+      await locker`ROLLBACK`;
+      // A request that was blocked finishes now; wait for it so it cannot outlive the test.
+      await pending?.catch(() => {});
+      await locker.end();
+    }
+    expect((await getMessage(db, foreign.id))!.version).toBe(1);
+  });
+
   it('answers a message of another project exactly like a message that does not exist', async () => {
     const foreign = await send('alpha', 'beta');
     const missing = '00000000-0000-4000-8000-000000000000';
@@ -157,6 +245,24 @@ describe('what the narrow token never opens', () => {
       expect(a.status, method).toBe(404);
       expect(a, method).toEqual(await answer(method, missing));
     }
+  });
+
+  it('answers 403 before 409: a stale version on a closed message or on a status change of a message waiting for the author', async () => {
+    await updateMessage(db, message.id, { expectedVersion: 1, status: 'done' }, { source: 'human', label: 'human', access: 'full' });
+    expect((await call('PATCH', `${base}/${message.id}`, { expected_version: 1, reply: 'Late' })).statusCode).toBe(403);
+    const waiting = await send();
+    await updateMessage(db, waiting.id, { expectedVersion: 1, status: 'waiting', waitingOn: 'author' }, { source: 'human', label: 'human', access: 'full' });
+    expect((await call('PATCH', `${base}/${waiting.id}`, { expected_version: 1, status: 'in_progress' })).statusCode).toBe(403);
+    // A plain reply to the same message is not a 403 rule, so there the stale version is a 409.
+    expect((await call('PATCH', `${base}/${waiting.id}`, { expected_version: 1, reply: 'More' })).statusCode).toBe(409);
+  });
+
+  it('answers 404, not 403, for a closed message of another project', async () => {
+    const foreign = await send('alpha', 'beta');
+    await updateMessage(db, foreign.id, { expectedVersion: 1, status: 'done' }, { source: 'human', label: 'human', access: 'full' });
+    const res = await call('PATCH', `${base}/${foreign.id}`, { expected_version: 2, status: 'in_progress' });
+    expect(res.statusCode).toBe(404);
+    expect(await getMessage(db, foreign.id)).toMatchObject({ status: 'done', version: 2 });
   });
 
   it.each([
@@ -207,6 +313,13 @@ describe('what the narrow token never opens', () => {
     expect((await call(method, url, method === 'POST' ? {} : undefined)).statusCode).toBe(401);
   });
 
+  it.each([
+    ['GET', '/api/message-tokens'],
+    ['GET', '/app-api/v1/projects'],
+  ] as const)('is refused on %s %s', async (method, url) => {
+    expect((await call(method, url)).statusCode).toBe(401);
+  });
+
   it('does not open the connector route', async () => {
     expect((await call('POST', `/mcp/${token}`, {})).statusCode).toBe(404);
   });
@@ -220,6 +333,52 @@ describe('authentication of the narrow API', () => {
     const res = await call('GET', base, undefined, bearer);
     expect(res.statusCode).toBe(401);
     expect(res.json()).toEqual({ error: 'unauthorized' });
+  });
+
+  it('refuses a web session cookie', async () => {
+    const cookie = await signedInCookie(db);
+    const res = await app.inject({ method: 'GET', url: base, headers: { cookie, origin: TEST_PUBLIC_URL } });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('refuses a patch with a revoked token and changes nothing', async () => {
+    await revokeMessageToken(db, tokenId);
+    expect((await call('PATCH', `${base}/${message.id}`, { expected_version: 1, reply: 'Late' })).statusCode).toBe(401);
+    expect(await getMessage(db, message.id)).toMatchObject({ version: 1, status: 'new' });
+  });
+
+  it('answers 401 under the prefix without a token, even for a path that does not exist', async () => {
+    const res = await app.inject({ method: 'GET', url: '/inbox-api/v1/nothing-here' });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'unauthorized' });
+  });
+
+  it('answers 404 under the prefix with a valid token for a path that does not exist', async () => {
+    const res = await call('GET', '/inbox-api/v1/nothing-here');
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ error: 'not_found' });
+  });
+
+  it('stays in the Inbox API when the web UI is served, whose catch-all takes every other GET', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tabula-web-'));
+    writeFileSync(join(dir, 'index.html'), '<title>Tabula</title>');
+    const served = await buildApp({ config: testConfig({ webDist: dir }), db });
+    try {
+      for (const url of ['/inbox-api/v1', '/inbox-api/v1/', '/inbox-api/v1/nothing-here', '/inbox-api/v1/messages/x/y']) {
+        const anonymous = await served.inject({ method: 'GET', url });
+        expect(anonymous.statusCode, url).toBe(401);
+        expect(anonymous.json(), url).toEqual({ error: 'unauthorized' });
+        const known = await served.inject({ method: 'GET', url, headers: { authorization: `Bearer ${token}` } });
+        expect(known.statusCode, url).toBe(404);
+        expect(known.json(), url).toEqual({ error: 'not_found', message: expect.any(String) });
+        expect((await served.inject({ method: 'HEAD', url })).statusCode, url).toBe(401);
+        expect((await served.inject({ method: 'HEAD', url, headers: { authorization: `Bearer ${token}` } })).statusCode, url).toBe(404);
+      }
+      expect((await served.inject({ method: 'GET', url: '/' })).body).toContain('<title>Tabula</title>');
+      expect((await served.inject({ method: 'GET', url: `${base}`, headers: { authorization: `Bearer ${token}` } })).statusCode).toBe(200);
+    } finally {
+      await served.close();
+    }
   });
 
   it('refuses a request without a token', async () => {
@@ -247,6 +406,10 @@ describe('malformed input', () => {
     expect((await call('GET', `${base}?since=yesterday`)).statusCode).toBe(400);
   });
 
+  it('answers 400 for an unknown query parameter, such as a misspelled since', async () => {
+    expect((await call('GET', `${base}?sinse=2030-01-01T00:00:00Z`)).statusCode).toBe(400);
+  });
+
   it.each(['0000-01-01T00:00:00Z', '9999-12-31T23:59:59-23:59', '1999-12-31T23:59:59Z', '2100-01-01T00:00:00Z'])(
     'answers 400 for since %s, outside the years 2000 to 2099',
     async (since) => {
@@ -268,6 +431,22 @@ describe('malformed input', () => {
   ])('refuses a patch with %s and changes nothing', async (_name, body) => {
     expect((await call('PATCH', `${base}/${message.id}`, body)).statusCode).toBe(400);
     expect((await getMessage(db, message.id))!).toMatchObject({ version: 1, body: 'SECRET-BODY', title: 'Open a port' });
+  });
+
+  it('refuses a body that is not JSON with 415, and every 401 asks for a Bearer token', async () => {
+    const res = await app.inject({
+      method: 'PATCH', url: `${base}/${message.id}`, payload: 'reply=x',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/x-www-form-urlencoded' },
+    });
+    expect(res.statusCode).toBe(415);
+    expect(res.json()).toMatchObject({ error: 'bad_request' });
+    // Plain text too: Fastify parses it by default, and the body would reach the handler as a string.
+    const text = await app.inject({
+      method: 'PATCH', url: `${base}/${message.id}`, payload: '{"expected_version":1,"reply":"x"}',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'text/plain' },
+    });
+    expect(text.statusCode).toBe(415);
+    expect((await app.inject({ method: 'GET', url: base })).headers['www-authenticate']).toBe('Bearer');
   });
 
   it('refuses a body over the limit', async () => {

@@ -5,7 +5,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'v
 import { createMessageToken, listMessageTokens, revokeMessageToken } from '../../src/domain/message-tokens.js';
 import { createMessage, getMessage, listMessageEvents, type Message, updateMessage } from '../../src/domain/messages.js';
 import { buildApp } from '../../src/http/app.js';
-import { seedProject, TEST_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
+import { seedProject, TEST_PUBLIC_URL, TEST_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
+import { signedInCookie } from '../oauth-flow.js';
 
 const db = useTestDb();
 useTestTokens(db);
@@ -178,6 +179,14 @@ describe('what the narrow token never opens', () => {
     }
   });
 
+  it('answers 404, not 403, for a closed message of another project', async () => {
+    const foreign = await send('alpha', 'beta');
+    await updateMessage(db, foreign.id, { expectedVersion: 1, status: 'done' }, { source: 'human', label: 'human', access: 'full' });
+    const res = await call('PATCH', `${base}/${foreign.id}`, { expected_version: 2, status: 'in_progress' });
+    expect(res.statusCode).toBe(404);
+    expect(await getMessage(db, foreign.id)).toMatchObject({ status: 'done', version: 2 });
+  });
+
   it.each([
     ['done', { expected_version: 1, status: 'done' }],
     ['rejected', { expected_version: 1, status: 'rejected', reply: 'No' }],
@@ -226,6 +235,13 @@ describe('what the narrow token never opens', () => {
     expect((await call(method, url, method === 'POST' ? {} : undefined)).statusCode).toBe(401);
   });
 
+  it.each([
+    ['GET', '/api/message-tokens'],
+    ['GET', '/app-api/v1/projects'],
+  ] as const)('is refused on %s %s', async (method, url) => {
+    expect((await call(method, url)).statusCode).toBe(401);
+  });
+
   it('does not open the connector route', async () => {
     expect((await call('POST', `/mcp/${token}`, {})).statusCode).toBe(404);
   });
@@ -239,6 +255,30 @@ describe('authentication of the narrow API', () => {
     const res = await call('GET', base, undefined, bearer);
     expect(res.statusCode).toBe(401);
     expect(res.json()).toEqual({ error: 'unauthorized' });
+  });
+
+  it('refuses a web session cookie', async () => {
+    const cookie = await signedInCookie(db);
+    const res = await app.inject({ method: 'GET', url: base, headers: { cookie, origin: TEST_PUBLIC_URL } });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('refuses a patch with a revoked token and changes nothing', async () => {
+    await revokeMessageToken(db, tokenId);
+    expect((await call('PATCH', `${base}/${message.id}`, { expected_version: 1, reply: 'Late' })).statusCode).toBe(401);
+    expect(await getMessage(db, message.id)).toMatchObject({ version: 1, status: 'new' });
+  });
+
+  it('answers 401 under the prefix without a token, even for a path that does not exist', async () => {
+    const res = await app.inject({ method: 'GET', url: '/inbox-api/v1/nothing-here' });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'unauthorized' });
+  });
+
+  it('answers 404 under the prefix with a valid token for a path that does not exist', async () => {
+    const res = await call('GET', '/inbox-api/v1/nothing-here');
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ error: 'not_found' });
   });
 
   it('refuses a request without a token', async () => {
@@ -264,6 +304,10 @@ describe('malformed input', () => {
     expect((await call('GET', `${base}/not-a-uuid`)).statusCode).toBe(400);
     expect((await call('PATCH', `${base}/not-a-uuid`, { expected_version: 1, reply: 'x' })).statusCode).toBe(400);
     expect((await call('GET', `${base}?since=yesterday`)).statusCode).toBe(400);
+  });
+
+  it('answers 400 for an unknown query parameter, such as a misspelled since', async () => {
+    expect((await call('GET', `${base}?sinse=2030-01-01T00:00:00Z`)).statusCode).toBe(400);
   });
 
   it.each(['0000-01-01T00:00:00Z', '9999-12-31T23:59:59-23:59', '1999-12-31T23:59:59Z', '2100-01-01T00:00:00Z'])(

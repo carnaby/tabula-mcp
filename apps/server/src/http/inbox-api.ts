@@ -13,7 +13,7 @@ const idParams = z.object({ id: z.uuid() });
 /** Bounds of `since`: some well-formed dates, such as the year 0000, make the query fail. */
 const SINCE_MIN = Date.UTC(2000, 0, 1);
 const SINCE_MAX = Date.UTC(2100, 0, 1);
-const listQuery = z.object({
+const listQuery = z.strictObject({
   since: z.iso
     .datetime({ offset: true })
     .refine((s) => Date.parse(s) >= SINCE_MIN && Date.parse(s) < SINCE_MAX, { error: 'since must be in the years 2000 to 2099' })
@@ -35,6 +35,12 @@ export const inboxApiRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db }
     const token = raw ? await authenticateMessageToken(db, raw) : undefined;
     if (!token) return reply.code(401).header('WWW-Authenticate', 'Bearer').send({ error: 'unauthorized' });
     tokens.set(req, token);
+  });
+
+  // Runs after the authentication hook, so an unknown path without a token is a 401, like every other path here.
+  app.setNotFoundHandler((req, reply) => {
+    req.log.info({ req }, 'route not found');
+    return reply.code(404).send({ error: 'not_found', message: 'no such endpoint in the Inbox API' });
   });
 
   app.get('/messages', async (req) => {

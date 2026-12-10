@@ -433,6 +433,16 @@ describe('malformed input', () => {
     expect((await getMessage(db, message.id))!).toMatchObject({ version: 1, body: 'SECRET-BODY', title: 'Open a port' });
   });
 
+  it('refuses a body that is not JSON with 415, and every 401 asks for a Bearer token', async () => {
+    const res = await app.inject({
+      method: 'PATCH', url: `${base}/${message.id}`, payload: 'reply=x',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/x-www-form-urlencoded' },
+    });
+    expect(res.statusCode).toBe(415);
+    expect(res.json()).toMatchObject({ error: 'bad_request' });
+    expect((await app.inject({ method: 'GET', url: base })).headers['www-authenticate']).toBe('Bearer');
+  });
+
   it('refuses a body over the limit', async () => {
     const res = await call('PATCH', `${base}/${message.id}`, { expected_version: 1, reply: 'x'.repeat(130 * 1024) });
     expect(res.statusCode).toBe(413);

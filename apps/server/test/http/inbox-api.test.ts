@@ -1,4 +1,7 @@
 import { sql } from 'drizzle-orm';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
@@ -338,6 +341,28 @@ describe('authentication of the narrow API', () => {
     const res = await call('GET', '/inbox-api/v1/nothing-here');
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ error: 'not_found' });
+  });
+
+  it('stays in the Inbox API when the web UI is served, whose catch-all takes every other GET', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tabula-web-'));
+    writeFileSync(join(dir, 'index.html'), '<title>Tabula</title>');
+    const served = await buildApp({ config: testConfig({ webDist: dir }), db });
+    try {
+      for (const url of ['/inbox-api/v1', '/inbox-api/v1/', '/inbox-api/v1/nothing-here', '/inbox-api/v1/messages/x/y']) {
+        const anonymous = await served.inject({ method: 'GET', url });
+        expect(anonymous.statusCode, url).toBe(401);
+        expect(anonymous.json(), url).toEqual({ error: 'unauthorized' });
+        const known = await served.inject({ method: 'GET', url, headers: { authorization: `Bearer ${token}` } });
+        expect(known.statusCode, url).toBe(404);
+        expect(known.json(), url).toEqual({ error: 'not_found', message: expect.any(String) });
+        expect((await served.inject({ method: 'HEAD', url })).statusCode, url).toBe(401);
+        expect((await served.inject({ method: 'HEAD', url, headers: { authorization: `Bearer ${token}` } })).statusCode, url).toBe(404);
+      }
+      expect((await served.inject({ method: 'GET', url: '/' })).body).toContain('<title>Tabula</title>');
+      expect((await served.inject({ method: 'GET', url: `${base}`, headers: { authorization: `Bearer ${token}` } })).statusCode).toBe(200);
+    } finally {
+      await served.close();
+    }
   });
 
   it('refuses a request without a token', async () => {

@@ -74,6 +74,16 @@ export const inboxApiRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db }
     return reply.code(404).send({ error: 'not_found', message: 'no such endpoint in the Inbox API' });
   });
 
+  // When the web UI is served, its wildcard GET (and HEAD) route at the root would answer an unknown GET here before the
+  // 404 handler, without authentication and in the root's shape; these more specific routes keep it in the API.
+  app.get('/*', async () => {
+    throw notFound('no such endpoint in the Inbox API');
+  });
+  // The wildcard does not match the bare prefix: '/' here is both /inbox-api/v1 and /inbox-api/v1/.
+  app.get('/', async () => {
+    throw notFound('no such endpoint in the Inbox API');
+  });
+
   app.get('/messages', async (req) => {
     const q = parse(listQuery, req.query);
     const feed = await inboxFeed(db, tokenOf(req).projectId, q.cursor ?? (q.since ? new Date(q.since) : undefined));

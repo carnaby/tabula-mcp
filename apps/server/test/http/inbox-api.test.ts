@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
-import { createMessageToken, listMessageTokens, revokeMessageToken } from '../../src/domain/message-tokens.js';
+import { authenticateMessageToken, createMessageToken, listMessageTokens, revokeMessageToken } from '../../src/domain/message-tokens.js';
 import { createMessage, getMessage, listMessageEvents, type Message, updateMessage } from '../../src/domain/messages.js';
 import { buildApp } from '../../src/http/app.js';
 import { seedProject, TEST_PUBLIC_URL, TEST_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
@@ -86,6 +86,32 @@ describe('narrow token issuing', () => {
     expect((await listMessageTokens(db))[0]!.last_used_at).toBeNull();
     await call('GET', base);
     expect((await listMessageTokens(db))[0]!.last_used_at).toEqual(expect.any(String));
+  });
+});
+
+describe('last use of the token', () => {
+  /** The database with a count of the UPDATE statements started through it. */
+  const counting = () => {
+    const seen = { updates: 0 };
+    const proxy = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === 'update') seen.updates += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    return { seen, proxy };
+  };
+
+  it('writes only when the recorded time is older than the step', async () => {
+    const { seen, proxy } = counting();
+    const t0 = new Date('2030-01-01T00:00:00Z');
+    await authenticateMessageToken(proxy, token, t0);
+    expect(seen.updates).toBe(1);
+    await authenticateMessageToken(proxy, token, new Date(t0.getTime() + 60_000));
+    expect(seen.updates).toBe(1);
+    expect((await listMessageTokens(db))[0]!.last_used_at).toBe(t0.toISOString());
+    await authenticateMessageToken(proxy, token, new Date(t0.getTime() + 6 * 60_000));
+    expect(seen.updates).toBe(2);
   });
 });
 

@@ -74,6 +74,10 @@ export async function authenticateMessageToken(db: Db, raw: string, now = new Da
     .from(messageTokens)
     .where(and(eq(messageTokens.tokenSha256, sha256(raw)), isNull(messageTokens.revokedAt)));
   if (!row) return undefined;
+  // Checked here, so a poll inside the step costs no write.
+  if (row.lastUsedAt && row.lastUsedAt.getTime() >= now.getTime() - LAST_USED_STEP_MS) {
+    return { id: row.id, projectId: row.projectId, name: row.name };
+  }
   const before = new Date(now.getTime() - LAST_USED_STEP_MS);
   await db
     .update(messageTokens)

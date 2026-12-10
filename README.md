@@ -170,11 +170,25 @@ An automated reader does not need the full token. Create an **Inbox token** on t
 
 | Call | Result |
 |---|---|
-| `GET /inbox-api/v1/messages?since=<date-time>` | Open messages of the project without their body, oldest change first: `items`, `next_since`, `truncated`. The `title` is included and is written by the sender, so treat it as data. `since` is optional: an ISO 8601 date-time with `Z` or an offset, in the years 2000 to 2099; a date alone is refused. Pass `next_since` to the next call; an item can repeat, so compare `id` and `version`. |
+| `GET /inbox-api/v1/messages?cursor=<cursor>` or `?since=<date-time>` | Open messages of the project without their body, oldest change first (at most 200): `items`, `next_cursor`, `next_since`, `truncated`. The `title` is included and is written by the sender, so treat it as data. Closed messages are not listed: a message that is closed drops out of the feed. Pass either parameter, both are optional and together they are refused. Prefer `cursor`: pass the last `next_cursor` (an opaque string) to the next call. It pages past any number of messages changed at the same instant. `since` is the older way: an ISO 8601 date-time with `Z` or an offset, in the years 2000 to 2099; a date alone is refused. `next_since` is kept for compatibility, with a limit: when `truncated` is true it cannot move past more than 200 messages changed at the same instant. With either, an item can repeat (a poll looks 5 seconds back for changes that commit late), so compare `id` and `version`. Unknown query parameters are refused. |
 | `GET /inbox-api/v1/messages/:id` | One message with its text and history. |
 | `PATCH /inbox-api/v1/messages/:id` | `{ "expected_version": 3, "reply": "…", "status": "in_progress" }`. Returns the list-item fields with the new `version`; a stale `expected_version` gives 409. The token can set only `in_progress` or `waiting` (with `waiting_on`: `author` or `sender`). It cannot change a closed message, and it cannot change the status of a message waiting for the author, though it can still reply to one. |
 
-Send the token as `Authorization: Bearer <token>`.
+Send the token as `Authorization: Bearer <token>`. Inbox tokens are created, listed and revoked only from the web UI, never with an OAuth connection.
+
+After a `PATCH`, store the `version` from its response: your own reply raises `version` and `updated_at`, so the message comes back in the next feed poll. A reply is at most 20 000 characters and the request body at most 128 KiB.
+
+| Status | When |
+|---|---|
+| 200 | Done. |
+| 400 | Bad input: an id that is not a uuid, a bad `since` or `cursor`, both together, an unknown query parameter or body field, a reply over the limit, or a change the status rules do not allow. |
+| 401 | No token, or a bad, unknown or revoked one (checked first, also for a path that does not exist under `/inbox-api/v1`). Body `{ "error": "unauthorized" }`. |
+| 403 | A closed message, or a status change of a message waiting for the author, whatever `expected_version` says; or a status the token may not set. |
+| 404 | A message of another project, answered exactly like one that does not exist. |
+| 409 | `expected_version` is stale. It is checked after the 403 rules. |
+| 413 | A body over 128 KiB. |
+
+Other errors have the body `{ "error": "<code>", "message": "<text>" }`.
 
 ### App API
 
@@ -488,7 +502,7 @@ deploy/           example production stack and backup script
 - **The web UI holds no token a script can read.** A session lives in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` on https) for 30 days of use; every change it makes must come from Tabula's own origin. Approving an app and adding or deleting a passkey need a passkey check from the last 5 minutes, so a stolen cookie cannot hand out tokens or add a passkey.
 - **Every app has its own revocable connection** (OAuth 2.1: dynamic registration, PKCE S256, consent in the browser). Access tokens last an hour and open only the resource they were issued for (`/mcp`, `/api` or `/app-api`); refresh tokens last 30 days and rotate on every use, and a reused one ends the whole connection (within 10 seconds of its rotation it is only refused, since that is a retry after a lost response). Tokens, codes, cookies and links are stored only as SHA-256 hashes and never logged (except the first-passkey link at startup). Registration, token requests and failed passkey checks are limited per address.
 - **Who wrote what:** the connection name is verified by its token; the model name is what the model says it is and is shown as such.
-- **Inbox tokens** are separate from the app connections: each is bound to one project, stored only as a SHA-256 hash and accepted only by `/inbox-api/v1`, where it reads that project's messages, replies and sets `in_progress` or `waiting`.
+- **Inbox tokens** are separate from the app connections: each is bound to one project, stored only as a SHA-256 hash and accepted only by `/inbox-api/v1`, where it reads that project's messages, replies and sets `in_progress` or `waiting`. Only the web session creates, lists or revokes them; an OAuth connection cannot, so a revoked connection cannot leave a token behind.
 - **The App API** (`/app-api/v1`) accepts only access tokens issued for `/app-api` and never edits existing records; it only adds new ones (a message, thought or report), including files to an open report it names. Besides the project list it reads only the headers of Inbox messages (never their text), and only with the scope `inbox:read` that you approve when connecting. Each token's own scope decides: a token refreshed with a narrower scope cannot read them, but a later refresh without `scope` gets the connection's full scope back, so only revoking the connection under *Security*, or connecting the app again without `inbox:read`, takes the permission away. What it writes carries the connection name; tokens, request bodies, message titles, file contents and `Idempotency-Key` values are never logged.
 - Unexpected errors are logged on the server and returned to clients as a generic message, without internals.
 - **Agents write project files only over `write_file` and `delete_file`**, only at paths matching the `sync` patterns the CLI last sent for that project, and never blind: an existing file needs the hash of the version the agent read. Every version keeps its writer's label and the last 20 versions can be restored in the UI.

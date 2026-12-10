@@ -107,6 +107,21 @@ describe('/api/message-tokens', () => {
     expect(await listMessageTokens(db)).toEqual([]);
   });
 
+  it('needs a passkey check from the last 5 minutes to issue a token, but not to list or revoke', async () => {
+    const stale = { cookie: await signedInCookie(db, { verifiedAgoMs: 10 * 60_000 }), origin: TEST_PUBLIC_URL };
+    const create = (headers: Record<string, string>) =>
+      app.inject({ method: 'POST', url: '/api/message-tokens', headers, payload: { project: 'beta', name: 'reader' } });
+    const refused = await create(stale);
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json()).toMatchObject({ error: 'fresh_auth_required' });
+    expect(await listMessageTokens(db)).toEqual([]);
+    const fresh = await create({ cookie: await signedInCookie(db, { verifiedAgoMs: 60_000 }), origin: TEST_PUBLIC_URL });
+    expect(fresh.statusCode).toBe(201);
+    const { token } = fresh.json();
+    expect((await app.inject({ method: 'GET', url: '/api/message-tokens', headers: stale })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'DELETE', url: `/api/message-tokens/${token.id}`, headers: stale })).statusCode).toBe(200);
+  });
+
   it('shows the value once and lists only the metadata', async () => {
     const created = await call('POST', '/api/message-tokens', { project: 'beta', name: 'reader' });
     expect(created.statusCode).toBe(201);

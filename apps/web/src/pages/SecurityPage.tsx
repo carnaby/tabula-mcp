@@ -1,13 +1,10 @@
-import { api, ApiError } from '../api';
+import { api } from '../api';
 import { TimeAgo } from '../features/common';
 import { PageHeader } from '../features/PageHeader';
 import { useQuery } from '../hooks/data';
+import { needsFreshAuth, useFreshAuth } from '../hooks/freshAuth';
 import { Alert, Badge, Button, Skeleton, useConfirm, useToast } from '../ui';
 
-/** A passkey check that comes back here: the server's sign-in page accepts only a local path as `next`. */
-const FRESH_SIGN_IN = `/signin?next=${encodeURIComponent('/#/security')}&reason=fresh`;
-
-const needsFreshAuth = (e: unknown) => e instanceof ApiError && e.data.error === 'fresh_auth_required';
 const RESOURCE_LABEL: Record<'mcp' | 'api' | 'app', string> = { mcp: 'MCP', api: 'REST API', app: 'App API' };
 
 function Used({ iso, never }: { iso: string | null; never: string }) {
@@ -34,13 +31,8 @@ export function SecurityPage() {
     if (name === null || name.trim() === current) return;
     await act(() => (kind === 'passkey' ? api.renamePasskey(id, name.trim()) : api.renameConnection(id, name.trim())), 'Renamed');
   };
-  /** The server asks for a passkey check from the last 5 minutes: offer it instead of a dead error. */
-  const confirmWithPasskey = async () => {
-    const message = 'Deleting a passkey needs a passkey check from the last 5 minutes.';
-    if (await confirm({ title: 'Confirm with your passkey', message, confirmLabel: 'Continue' })) {
-      window.location.assign(FRESH_SIGN_IN);
-    }
-  };
+  const askFreshAuth = useFreshAuth('#/security');
+  const confirmWithPasskey = () => askFreshAuth('Deleting a passkey');
 
   if (overview.error) return <main className="content"><Alert tone="danger">{overview.error.message}</Alert></main>;
   if (!data) return <main className="content"><Skeleton height={320} /></main>;

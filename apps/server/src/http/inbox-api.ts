@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { notFound } from '../domain/errors.js';
 import { authenticateMessageToken, type InboxToken } from '../domain/message-tokens.js';
-import { getMessage, inboxFeed, listMessageEvents, messageDetailView, messageSummaryView, updateMessage } from '../domain/messages.js';
+import { type FeedCursor, getMessage, inboxFeed, listMessageEvents, messageDetailView, messageSummaryView, updateMessage } from '../domain/messages.js';
 import { bearerToken } from './auth.js';
 import { messagePatchBody, toMessagePatch } from './message-body.js';
 import { parse } from './parse.js';
@@ -13,12 +13,43 @@ const idParams = z.object({ id: z.uuid() });
 /** Bounds of `since`: some well-formed dates, such as the year 0000, make the query fail. */
 const SINCE_MIN = Date.UTC(2000, 0, 1);
 const SINCE_MAX = Date.UTC(2100, 0, 1);
-const listQuery = z.strictObject({
-  since: z.iso
-    .datetime({ offset: true })
-    .refine((s) => Date.parse(s) >= SINCE_MIN && Date.parse(s) < SINCE_MAX, { error: 'since must be in the years 2000 to 2099' })
-    .optional(),
+/** The cursor is opaque to clients: base64url of this JSON. Its time keeps microseconds, which `since` cannot. */
+const cursorBody = z.strictObject({
+  t: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/)
+    .refine((t) => {
+      const ms = Date.parse(t.slice(0, 23) + 'Z');
+      // The round trip rejects dates JavaScript would roll over (February 31), which the database refuses.
+      return ms >= SINCE_MIN && ms < SINCE_MAX && new Date(ms).toISOString() === t.slice(0, 23) + 'Z';
+    }, { error: 'cursor time must be a real date in the years 2000 to 2099' }),
+  id: z.uuid().optional(),
 });
+const encodeCursor = (c: FeedCursor): string => Buffer.from(JSON.stringify(c)).toString('base64url');
+const cursorParam = z.string().max(200).transform((raw, ctx) => {
+  let json: unknown;
+  try {
+    json = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+  } catch {
+    ctx.addIssue({ code: 'custom', message: 'cursor is not valid' });
+    return z.NEVER;
+  }
+  const r = cursorBody.safeParse(json);
+  if (!r.success) {
+    ctx.addIssue({ code: 'custom', message: 'cursor is not valid' });
+    return z.NEVER;
+  }
+  return r.data;
+});
+const listQuery = z
+  .strictObject({
+    since: z.iso
+      .datetime({ offset: true })
+      .refine((s) => Date.parse(s) >= SINCE_MIN && Date.parse(s) < SINCE_MAX, { error: 'since must be in the years 2000 to 2099' })
+      .optional(),
+    cursor: cursorParam.optional(),
+  })
+  .refine((q) => !(q.since && q.cursor), { error: 'pass since or cursor, not both' });
 
 /**
  * The API of a narrow token: the messages of one project and nothing else. It is registered next to the /api plugin, so
@@ -45,8 +76,13 @@ export const inboxApiRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db }
 
   app.get('/messages', async (req) => {
     const q = parse(listQuery, req.query);
-    const feed = await inboxFeed(db, tokenOf(req).projectId, q.since ? new Date(q.since) : undefined);
-    return { items: feed.items.map(messageSummaryView), next_since: feed.nextSince.toISOString(), truncated: feed.truncated };
+    const feed = await inboxFeed(db, tokenOf(req).projectId, q.cursor ?? (q.since ? new Date(q.since) : undefined));
+    return {
+      items: feed.items.map(messageSummaryView),
+      next_since: feed.nextSince.toISOString(),
+      next_cursor: encodeCursor(feed.nextCursor),
+      truncated: feed.truncated,
+    };
   });
 
   app.get('/messages/:id', async (req) => {

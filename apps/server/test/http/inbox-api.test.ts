@@ -138,6 +138,39 @@ describe('what the narrow token opens', () => {
     expect((await call('GET', `${base}/${own.id}`)).json()).toMatchObject({ from: 'author', via: 'klara' });
   });
 
+  it('returns a cursor next to next_since and pages with it', async () => {
+    const first = (await call('GET', base)).json();
+    expect(JSON.parse(Buffer.from(first.next_cursor, 'base64url').toString())).toEqual({ t: expect.stringMatching(/\.\d{6}Z$/) });
+    // Within the overlap the message comes back.
+    expect((await call('GET', `${base}?cursor=${first.next_cursor}`)).json().items.map((m: { id: string }) => m.id)).toEqual([message.id]);
+    // 201 more, all within one millisecond in 2030: two pages, nothing twice.
+    await db.execute(sql`INSERT INTO messages (to_project, from_project, type, title, body, source, created_by, updated_at)
+      SELECT 'beta', 'alpha', 'request', 'M' || n, 'Text', 'agent', 'test', timestamptz '2030-01-01 00:00:00+00' + n * interval '1 microsecond'
+      FROM generate_series(1, 201) n`);
+    const page1 = (await call('GET', `${base}?since=2030-01-01T00:00:00Z`)).json();
+    expect(page1).toMatchObject({ truncated: true, next_since: expect.any(String) });
+    expect(page1.items).toHaveLength(200);
+    const page2 = (await call('GET', `${base}?cursor=${page1.next_cursor}`)).json();
+    expect(page2.truncated).toBe(false);
+    expect(page2.items).toHaveLength(1);
+    expect(page2.items[0].title).toBe('M201');
+  });
+
+  it('answers 400 for a cursor together with since, and for a bad cursor', async () => {
+    const { next_cursor: cursor } = (await call('GET', base)).json();
+    expect((await call('GET', `${base}?cursor=${cursor}&since=2030-01-01T00:00:00Z`)).statusCode).toBe(400);
+    const encode = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    for (const bad of [
+      'garbage', '', encode('x'), encode({}), encode({ t: 'yesterday' }), encode({ t: '2030-01-01T00:00:00.000000Z', extra: 1 }),
+      encode({ t: '2030-01-01T00:00:00.000000Z', id: 'nope' }), encode({ t: '1999-12-31T23:59:59.000000Z' }),
+      encode({ t: '2100-01-01T00:00:00.000000Z' }), encode({ t: '2030-02-31T00:00:00.000000Z' }), encode({ t: '2030-01-01T00:00:00Z' }),
+    ]) {
+      expect((await call('GET', `${base}?cursor=${bad}`)).statusCode, bad).toBe(400);
+    }
+    const ok = encode({ t: '2030-01-01T00:00:00.123456Z', id: '00000000-0000-4000-8000-000000000000' });
+    expect((await call('GET', `${base}?cursor=${ok}`)).statusCode).toBe(200);
+  });
+
   it('filters by time', async () => {
     const future = new Date(Date.now() + 60_000).toISOString();
     expect((await call('GET', `${base}?since=${encodeURIComponent(future)}`)).json().items).toEqual([]);

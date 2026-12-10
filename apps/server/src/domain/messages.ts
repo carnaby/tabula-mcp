@@ -1,5 +1,5 @@
 import { REF_PREFIX, refOf } from '@tabula/shared/refs';
-import { and, asc, count, desc, eq, gte, inArray, isNull, type SQL, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, getTableColumns, gte, inArray, isNull, type SQL, sql } from 'drizzle-orm';
 import { isDisplayableClientName } from '../auth/names.js';
 import type { Db } from '../db/client.js';
 import { messageEvents, messages } from '../db/schema.js';
@@ -247,19 +247,42 @@ export async function pageMessages(
   return { items, total: total?.n ?? 0, page, pageSize };
 }
 
-/** Open messages for one project, oldest change first. The caller passes `nextSince` to its next poll. */
+/**
+ * Where a feed page continues. `t` is a timestamp as UTC text with microseconds (Postgres keeps microseconds, a JS Date
+ * only milliseconds, and a cut-off value would return the same rows again). With `id` the page starts after that
+ * (updated_at, id); without it, at `t` itself (the overlap for changes that commit late, so items can repeat).
+ */
+export type FeedCursor = { t: string; id?: string };
+
+const FEED_TIME_SQL = (col: SQL | typeof messages.updatedAt) =>
+  sql<string>`to_char((${col}) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+/** Open messages for one project, oldest change first. The caller passes `nextCursor` (or `nextSince`) to its next poll. */
 export async function inboxFeed(
-  db: Db, project: string, since?: Date, now = new Date(),
-): Promise<{ items: Message[]; nextSince: Date; truncated: boolean }> {
+  db: Db, project: string, from?: Date | FeedCursor,
+): Promise<{ items: Message[]; nextSince: Date; nextCursor: FeedCursor; truncated: boolean }> {
+  const start: SQL | undefined =
+    !from ? undefined
+    : from instanceof Date ? gte(messages.updatedAt, from)
+    : from.id ? sql`(${messages.updatedAt}, ${messages.id}) > (${from.t}::timestamptz, ${from.id}::uuid)`
+    : sql`${messages.updatedAt} >= ${from.t}::timestamptz`;
   const rows = await db
-    .select()
+    .select({ ...getTableColumns(messages), updatedAtExact: FEED_TIME_SQL(messages.updatedAt) })
     .from(messages)
-    .where(and(eq(messages.toProject, project), statusCondition('open'), since ? gte(messages.updatedAt, since) : undefined))
+    .where(and(eq(messages.toProject, project), statusCondition('open'), start))
     .orderBy(asc(messages.updatedAt), asc(messages.id))
     .limit(FEED_LIMIT + 1);
   const truncated = rows.length > FEED_LIMIT;
-  const items = rows.slice(0, FEED_LIMIT);
-  return { items, truncated, nextSince: truncated ? items.at(-1)!.updatedAt : new Date(now.getTime() - FEED_OVERLAP_MS) };
+  const page = rows.slice(0, FEED_LIMIT);
+  const items: Message[] = page.map(({ updatedAtExact: _exact, ...m }) => m);
+  if (truncated) {
+    const last = page.at(-1)!;
+    return { items, truncated, nextSince: last.updatedAt, nextCursor: { t: last.updatedAtExact, id: last.id } };
+  }
+  // The database clock, like updated_at: this server's clock may differ.
+  const [row] = await db.execute<{ t: string }>(sql`SELECT ${FEED_TIME_SQL(sql`now() - ${FEED_OVERLAP_MS}::int * interval '1 millisecond'`)} AS t`);
+  const t = row!.t;
+  return { items, truncated, nextSince: new Date(`${t.slice(0, 23)}Z`), nextCursor: { t } };
 }
 
 /**

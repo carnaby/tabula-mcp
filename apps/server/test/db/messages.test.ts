@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { messages } from '../../src/db/schema.js';
 import {
@@ -278,14 +278,16 @@ describe('reading', () => {
   });
 
   it('feeds open messages of one project, oldest change first, and never loses a change', async () => {
-    const now = new Date();
     const a = await send();
     const b = await send({ title: 'B' });
     await send({ to: 'alpha', from: 'beta' });
-    const first = await inboxFeed(db, 'beta', undefined, now);
+    const first = await inboxFeed(db, 'beta');
     expect(first.items.map((m) => m.id)).toEqual([a.id, b.id]);
     expect(first.truncated).toBe(false);
-    expect(first.nextSince.getTime()).toBe(now.getTime() - 5000);
+    // The database clock, five seconds back; this process's clock is never read.
+    expect(Math.abs(first.nextSince.getTime() - (Date.now() - 5000))).toBeLessThan(3000);
+    expect(first.nextCursor.id).toBeUndefined();
+    expect(Date.parse(first.nextCursor.t)).toBe(first.nextSince.getTime());
     // Backdated, so only the change itself can bring the message back into the feed.
     await db.update(messages).set({ updatedAt: new Date(Date.now() - 3_600_000) }).where(eq(messages.id, a.id));
     const since = new Date(Date.now() - 60_000);
@@ -296,7 +298,7 @@ describe('reading', () => {
     expect(none.items).toEqual([]);
   });
 
-  it('stops at 200 items and continues from the last one', async () => {
+  it('stops at 200 items and continues from the last one, also when all share one updated_at', async () => {
     await db.insert(messages).values(Array.from({ length: 201 }, (_, i) => ({
       toProject: 'beta', fromProject: 'alpha', type: 'request' as const, title: `M${i}`, body: 'Text', source: 'agent' as const, createdBy: 'test',
     })));
@@ -304,6 +306,43 @@ describe('reading', () => {
     expect(page.items).toHaveLength(200);
     expect(page.truncated).toBe(true);
     expect(page.nextSince.getTime()).toBe(page.items.at(-1)!.updatedAt.getTime());
+    expect(page.nextCursor.id).toBe(page.items.at(-1)!.id);
+    const all = await db.select().from(messages);
+    expect(new Set(all.map((m) => m.updatedAt.getTime())).size).toBe(1);
+    const next = await inboxFeed(db, 'beta', page.nextCursor);
+    expect(next.truncated).toBe(false);
+    expect(next.items).toHaveLength(1);
+    expect(new Set([...page.items, ...next.items].map((m) => m.id)).size).toBe(201);
+  });
+
+  it('pages through changes that differ only in microseconds, skipping and repeating nothing', async () => {
+    await db.insert(messages).values(Array.from({ length: 450 }, (_, i) => ({
+      toProject: 'beta', fromProject: 'alpha', type: 'request' as const, title: `M${i}`, body: 'Text', source: 'agent' as const, createdBy: 'test',
+    })));
+    // All inside one millisecond: a cursor cut to milliseconds would start every page at the first row again.
+    await db.execute(sql`
+      UPDATE messages m SET updated_at = timestamptz '2030-01-01 00:00:00+00' + r.n * interval '1 microsecond'
+      FROM (SELECT id, row_number() OVER (ORDER BY id) AS n FROM messages) r WHERE m.id = r.id`);
+    const seen: string[] = [];
+    let from: Parameters<typeof inboxFeed>[2];
+    for (let i = 0; i < 5; i += 1) {
+      const page = await inboxFeed(db, 'beta', from);
+      seen.push(...page.items.map((m) => m.id));
+      if (!page.truncated) break;
+      from = page.nextCursor;
+    }
+    expect(seen).toHaveLength(450);
+    expect(new Set(seen).size).toBe(450);
+    const ordered = await db.select({ id: messages.id }).from(messages).orderBy(asc(messages.updatedAt), asc(messages.id));
+    expect(seen).toEqual(ordered.map((m) => m.id));
+  });
+
+  it('takes the time of a change from the database', async () => {
+    const m = await send();
+    await db.update(messages).set({ updatedAt: new Date(Date.now() - 3_600_000) }).where(eq(messages.id, m.id));
+    const changed = await move((await getMessage(db, m.id))!, { reply: 'Changed' });
+    const [row] = await db.execute<{ ms: string }>(sql`SELECT (extract(epoch FROM now() - ${changed.updatedAt.toISOString()}::timestamptz) * 1000)::text AS ms`);
+    expect(Math.abs(Number(row!.ms))).toBeLessThan(5000);
   });
 
   it('shows exactly the agreed fields in a list item and adds the text in the detail', async () => {

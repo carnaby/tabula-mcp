@@ -133,9 +133,14 @@ export async function updateMessage(db: Db, id: string, patch: MessagePatch, act
   const reply = patch.reply?.trim() || undefined;
   if (reply) checkLimit(reply, 'reply');
   return db.transaction(async (tx) => {
-    const [cur] = await tx.select().from(messages).where(eq(messages.id, id)).for('update');
-    // For a narrow token a message of another project is the same as no message.
-    if (!cur || (actor.access === 'inbox' && cur.toProject !== actor.project)) throw notFound(`message ${id} does not exist`);
+    // For a narrow token a message of another project is the same as no message. The project is in the locking select
+    // itself, so the token never waits on (and never learns from the wait about) a message it may not see.
+    const [cur] = await tx
+      .select()
+      .from(messages)
+      .where(and(eq(messages.id, id), actor.access === 'inbox' ? eq(messages.toProject, actor.project) : undefined))
+      .for('update');
+    if (!cur) throw notFound(`message ${id} does not exist`);
     const wasClosed = isClosed(cur.status);
     if (actor.access === 'inbox') {
       if (wasClosed) throw forbidden('a closed message cannot be changed with an inbox token');

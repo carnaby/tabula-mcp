@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import postgres from 'postgres';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import { createMessageToken, listMessageTokens, revokeMessageToken } from '../../src/domain/message-tokens.js';
 import { createMessage, getMessage, listMessageEvents, type Message, updateMessage } from '../../src/domain/messages.js';
 import { buildApp } from '../../src/http/app.js';
@@ -142,6 +143,24 @@ describe('what the narrow token never opens', () => {
     const foreign = await send('alpha', 'beta');
     expect((await call('GET', `${base}/${foreign.id}`)).statusCode).toBe(404);
     expect((await call('PATCH', `${base}/${foreign.id}`, { expected_version: 1, reply: 'Hi' })).statusCode).toBe(404);
+    expect((await getMessage(db, foreign.id))!.version).toBe(1);
+  });
+
+  it('does not wait for the lock on a message of another project', { timeout: 5000 }, async () => {
+    const foreign = await send('alpha', 'beta');
+    // Hold the row lock on a dedicated connection: a request that locks by id alone would block here.
+    const locker = postgres(inject('databaseUrl'), { max: 1, onnotice: () => {} });
+    try {
+      await locker`BEGIN`;
+      await locker`SELECT id FROM messages WHERE id = ${foreign.id} FOR UPDATE`;
+      const pending = call('PATCH', `${base}/${foreign.id}`, { expected_version: 1, reply: 'Hi' });
+      // A blocked request must fail the test, not hang it: the lock is released in finally.
+      const res = await Promise.race([pending, new Promise<'blocked'>((r) => setTimeout(() => r('blocked'), 2000))]);
+      expect(res === 'blocked' ? res : res.statusCode).toBe(404);
+    } finally {
+      await locker`ROLLBACK`;
+      await locker.end();
+    }
     expect((await getMessage(db, foreign.id))!.version).toBe(1);
   });
 

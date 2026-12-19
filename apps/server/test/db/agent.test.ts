@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   agentDeleteFile, agentDeprecate, agentFindThoughts, agentGet, agentListFiles, agentReadFile, agentRecall, agentRemember, agentSaveThought,
-  agentSearch, agentUpdateThought, agentWriteFile, playbookNote, type AgentBlock, type AgentContext, GLOBAL_ONLY, READ_CHUNK,
+  agentSearch, agentUpdateThought, agentWriteFile, playbookNote, type AgentBlock, type AgentContext, GLOBAL_ONLY, READ_CHUNK, RESULT_CHARS,
 } from '../../src/agent/operations.js';
 import { memories, thoughts } from '../../src/db/schema.js';
 import { AGENT_READ_ONLY } from '../../src/domain/errors.js';
@@ -131,7 +131,9 @@ describe('agent operations', () => {
     const long = await agentGet(ctx, refOf(idOf('docs/long.md')));
     expect(long).toHaveLength(4);
     expect(textOf(long[0]!)).toBe(`${refOf(idOf('docs/long.md'))} · project file · project demo · docs/long.md`);
-    expect(textOf(long[1]!)).toMatch(/^\[file docs\/long\.md · tabula:[0-9a-f]{8} · version 1 · sha256 [0-9a-f]{64} · 100010 characters\]$/);
+    expect(textOf(long[1]!)).toMatch(new RegExp(`^\\[file docs/long\\.md · tabula:[0-9a-f]{8} · version 1 · sha256 [0-9a-f]{64} · ${READ_CHUNK + 10} characters\\]$`));
+    // A part with its header and footer stays under the size Claude Code still passes to the model.
+    expect(long.slice(1).reduce((n, b) => n + textOf(b).length, 0)).toBeLessThanOrEqual(RESULT_CHARS);
     expect(textOf(long[2]!)).toBe('a'.repeat(READ_CHUNK));
     expect(textOf(long[3]!)).toBe(
       `[… part ends at character ${READ_CHUNK} of ${READ_CHUNK + 10} — call read_file with project "demo", path "docs/long.md" and offset: ${READ_CHUNK}]`,
@@ -169,10 +171,11 @@ describe('agent operations', () => {
     });
     const first = await agentReadFile(ctx, { project: 'demo', path: 'docs/long.md' });
     expect(first.text).toBe('a'.repeat(READ_CHUNK));
-    expect(first.header).toMatch(/^\[file docs\/long\.md · tabula:[0-9a-f]{8} · version 1 · sha256 [0-9a-f]{64} · 100010 characters\]$/);
+    expect(first.header).toMatch(new RegExp(`^\\[file docs/long\\.md · tabula:[0-9a-f]{8} · version 1 · sha256 [0-9a-f]{64} · ${READ_CHUNK + 10} characters\\]$`));
     expect(first.footer).toBe(
       `[… part ends at character ${READ_CHUNK} of ${READ_CHUNK + 10} — call read_file again with offset: ${READ_CHUNK}]`,
     );
+    expect(first.header.length + first.text!.length + first.footer!.length).toBeLessThanOrEqual(RESULT_CHARS);
     const rest = await agentReadFile(ctx, { project: 'demo', path: 'docs/long.md', offset: READ_CHUNK });
     expect(rest).toMatchObject({ text: 'a'.repeat(10), header: expect.stringContaining(`from character ${READ_CHUNK}`) });
     expect(rest.footer).toBeUndefined();

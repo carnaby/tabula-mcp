@@ -6,6 +6,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
+import { PART_CHARS, RESULT_CHARS } from '../../src/agent/operations.js';
 import { type Diarization, reportAttachments, reportJobs } from '../../src/db/schema.js';
 import { storeParsedDocument } from '../../src/domain/documents.js';
 import { buildApp } from '../../src/http/app.js';
@@ -321,6 +322,7 @@ describe('reports over MCP', () => {
     expect(t.more).toMatch(/get_transcript .*offset \d+/);
 
     const page1 = text((await tool('get_transcript', { attachment_id: audio.id.slice(0, 8) })).content);
+    expect(page1.length).toBeLessThanOrEqual(RESULT_CHARS);
     expect(page1).toMatch(/^\[transcript of voice\.wav · [\d:]+ · sk · \d+ characters\]\n\[0:00\] Veta/);
     const next = Number(/offset: (\d+)\]$/.exec(page1)![1]);
     const page2 = text((await tool('get_transcript', { attachment_id: audio.id, offset: next })).content);
@@ -492,12 +494,13 @@ describe('reports over MCP', () => {
 
   it('pages a long single line without splitting a character', async () => {
     const { id } = json((await tool('create_report', { project: 'demo', title: 'Long line' })).content);
-    const body = `${'x'.repeat(49_999)}😀${'y'.repeat(10)}`;
+    const body = `${'x'.repeat(PART_CHARS - 1)}😀${'y'.repeat(10)}`;
     const doc = await uploadFile(id, Buffer.from(body), 'text/markdown', 'line.md');
     const first = text((await tool('get_document', { attachment_id: doc.id })).content);
-    expect(first).toMatch(/\[… part ends at character 49999 of 50011 — call get_document again with offset: 49999\]$/);
+    expect(first).toMatch(new RegExp(`\\[… part ends at character ${PART_CHARS - 1} of ${PART_CHARS + 11} — call get_document again with offset: ${PART_CHARS - 1}\\]$`));
+    expect(first.length).toBeLessThanOrEqual(RESULT_CHARS);
     expect(first).not.toContain('😀');
-    const second = text((await tool('get_document', { attachment_id: doc.id, offset: 49_999 })).content);
+    const second = text((await tool('get_document', { attachment_id: doc.id, offset: PART_CHARS - 1 })).content);
     expect(second.split('\n')[1]).toBe(`😀${'y'.repeat(10)}`);
   });
 

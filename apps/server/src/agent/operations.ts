@@ -46,8 +46,17 @@ export type AgentContext = { db: Db; agentLabel: string; model?: string; media?:
 export const GLOBAL_ONLY =
   'Tabula keeps no project memories: remember and deprecate work only on global rules (project "global"), and only when the user explicitly asks. Project knowledge belongs in the repository or in its synced files (tabula push). Do not retry with project "global" unless the user asked for a rule that applies to every project.';
 
+/**
+ * Claude Code saves a tool result longer than about 50 000 characters to a file and gives the model only its path
+ * (Claude Code 2.1.353: a result of 49 200 characters arrived whole, one of 51 700 did not). Every part of read_file,
+ * get_transcript and get_document, with its header and footer, stays at most this long.
+ */
+export const RESULT_CHARS = 48_000;
+/** The text of one part of read_file, get_transcript and get_document; the rest of RESULT_CHARS is left for the header and footer. */
+export const PART_CHARS = 45_000;
+
 /** read_file returns at most this many characters per call. */
-export const READ_CHUNK = 100_000;
+export const READ_CHUNK = PART_CHARS;
 
 const memoryView = (m: Memory) => ({
   type: 'memory' as const,
@@ -399,7 +408,7 @@ const attachmentForAgent = (a: Attachment, m: AgentMedia | undefined) => ({
 /** Characters of each transcript shown inside get_report; get_transcript pages through the rest. */
 const REPORT_TRANSCRIPT_CHARS = 6_000;
 /** One part of get_transcript. */
-export const TRANSCRIPT_CHUNK = 50_000;
+export const TRANSCRIPT_CHUNK = PART_CHARS;
 
 /** Why a recording has no transcript (yet), in words an agent can pass on. */
 function pendingText(s: TranscriptState | undefined, transcriptionEnabled = true): string {
@@ -639,7 +648,7 @@ export async function agentGetTranscript(ctx: AgentContext, input: { attachment_
   return [`[${head}]`, ...(view.header ? [view.header] : []), part.text || '(no speech in the recording)', ...footer].join('\n');
 }
 
-/** The text of a document, in parts of DOCUMENT_LIMITS.chunk characters cut at line breaks. */
+/** The text of a document, in parts of PART_CHARS characters cut at line breaks. */
 export async function agentGetDocument(ctx: AgentContext, input: { attachment_id: string; offset?: number }): Promise<string> {
   const id = await resolveAttachmentId(ctx, input.attachment_id);
   const a = await requireAttachment(ctx.db, id);
@@ -656,7 +665,7 @@ export async function agentGetDocument(ctx: AgentContext, input: { attachment_id
   const total = doc.text.length;
   const offset = Math.max(0, Math.trunc(input.offset ?? 0));
   if (offset > 0 && offset >= total) return `[offset ${offset} is past the end of the document (${total} characters)]`;
-  const part = sliceLines(doc.text, offset, DOCUMENT_LIMITS.chunk);
+  const part = sliceLines(doc.text, offset, PART_CHARS);
   const head = [
     `document ${a.fileName}`,
     `report ${refOf(a.reportId)}`,

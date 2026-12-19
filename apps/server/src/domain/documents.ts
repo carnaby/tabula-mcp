@@ -13,7 +13,6 @@ export const DOCUMENT_LIMITS = {
   fileBytes: 4 * 1024 * 1024,
   headLines: 100,
   headChars: 8_000,
-  chunk: 50_000,
   headsPerReport: 3,
 } as const;
 

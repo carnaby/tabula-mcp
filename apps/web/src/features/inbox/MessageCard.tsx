@@ -1,9 +1,13 @@
 import { href } from '../../router';
-import type { MessageSummary } from '../../types';
-import { Badge } from '../../ui';
+import { MESSAGE_STATUS_LABEL, MESSAGE_WAITING_LABEL, type MessageStatus, type MessageSummary } from '../../types';
+import { Badge, type BadgeTone } from '../../ui';
 import { TimeAgo } from '../common';
-import { MESSAGE_TONE, statusText } from './InboxList';
 import { isDeclared, isExternal, senderText, senderTitle } from './sender';
+
+export const MESSAGE_TONE: Record<MessageStatus, BadgeTone> = { new: 'accent', in_progress: 'info', waiting: 'decision', done: 'success', rejected: 'neutral' };
+
+export const statusText = (m: Pick<MessageSummary, 'status' | 'waiting_on'>) =>
+  m.status === 'waiting' && m.waiting_on ? `Waiting for ${MESSAGE_WAITING_LABEL[m.waiting_on]}` : MESSAGE_STATUS_LABEL[m.status];
 
 export function MessageCard({ m }: { m: MessageSummary }) {
   return (

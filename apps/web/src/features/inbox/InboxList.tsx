@@ -1,14 +1,12 @@
 import { api } from '../../api';
 import { useClampPage, useQuery, useTableState } from '../../hooks/data';
-import { MESSAGE_STATUS_LABEL, MESSAGE_WAITING_LABEL, type MessageStatus, type MessageStatusFilter, type MessageSummary, type MessageType, type Project } from '../../types';
-import { Alert, type BadgeTone, Button, EmptyState, Pagination, Select, Skeleton } from '../../ui';
+import type { MessageStatusFilter, MessageType, Project } from '../../types';
+import { Alert, Button, EmptyState, Pagination, Select, Skeleton } from '../../ui';
 import { ListToolbar } from '../ListToolbar';
 import { InboxGroups } from './InboxGroups';
 import { MessageCard } from './MessageCard';
 
 type Filters = { status: MessageStatusFilter; to: string; from: string; type: MessageType | '' };
-
-export const MESSAGE_TONE: Record<MessageStatus, BadgeTone> = { new: 'accent', in_progress: 'info', waiting: 'decision', done: 'success', rejected: 'neutral' };
 
 const STATUS_OPTIONS: { value: MessageStatusFilter; label: string }[] = [
   { value: 'open', label: 'Open' },
@@ -23,9 +21,6 @@ const STATUS_OPTIONS: { value: MessageStatusFilter; label: string }[] = [
 const TYPE_OPTIONS: { value: MessageType | ''; label: string }[] = [
   { value: '', label: 'All types' }, { value: 'request', label: 'Requests' }, { value: 'report', label: 'Reports' },
 ];
-
-export const statusText = (m: Pick<MessageSummary, 'status' | 'waiting_on'>) =>
-  m.status === 'waiting' && m.waiting_on ? `Waiting for ${MESSAGE_WAITING_LABEL[m.waiting_on]}` : MESSAGE_STATUS_LABEL[m.status];
 
 export function InboxList({ projects }: { projects: Project[] | undefined }) {
   const t = useTableState<'updatedAt', Filters>('inbox', { sort: 'updatedAt', dir: 'desc', pageSize: 25, filters: { status: 'open', to: '', from: '', type: '' } });

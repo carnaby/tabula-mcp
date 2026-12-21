@@ -35,7 +35,7 @@ describe('/api/messages', () => {
     expect((await app.inject({ method: 'GET', url: '/api/messages' })).statusCode).toBe(401);
   });
 
-  it.each(['/api/messages', '/api/messages/counts', '/api/message-tokens'])('refuses a narrow token on %s', async (url) => {
+  it.each(['/api/messages', '/api/messages/counts', '/api/messages/groups', '/api/message-tokens'])('refuses a narrow token on %s', async (url) => {
     const { value } = await createMessageToken(db, { projectId: 'beta', name: 'reader' });
     expect((await app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${value}` } })).statusCode).toBe(401);
   });
@@ -90,6 +90,50 @@ describe('/api/messages', () => {
   it('deletes', async () => {
     expect((await call('DELETE', `/api/messages/${message.id}`)).statusCode).toBe(204);
     expect(await getMessage(db, message.id)).toBeUndefined();
+  });
+});
+
+describe('/api/messages/groups', () => {
+  it('needs sign-in', async () => {
+    expect((await app.inject({ method: 'GET', url: '/api/messages/groups' })).statusCode).toBe(401);
+  });
+
+  it('groups open messages by recipient, newest group first, with the count and the newest message', async () => {
+    await createMessage(db, { to: 'alpha', from: 'beta', type: 'report', title: 'First', body: 'x' }, { source: 'agent', label: 'test' });
+    const second = await createMessage(db, { to: 'alpha', from: 'beta', type: 'request', title: 'Second', body: 'x' }, { source: 'agent', label: 'test' });
+    const { groups } = (await call('GET', '/api/messages/groups')).json();
+    expect(groups).toMatchObject([
+      { to: 'alpha', count: 2, waiting_author: 0, latest: { id: second.id, title: 'Second', to: 'alpha', from: 'beta' } },
+      { to: 'beta', count: 1, waiting_author: 0, latest: { id: message.id } },
+    ]);
+    expect(groups[0].latest).not.toHaveProperty('body');
+  });
+
+  it('moves a group to the top when an older message changes', async () => {
+    await createMessage(db, { to: 'alpha', from: 'beta', type: 'report', title: 'Later', body: 'x' }, { source: 'agent', label: 'test' });
+    await updateMessage(db, message.id, { expectedVersion: 1, status: 'in_progress' }, full);
+    expect((await call('GET', '/api/messages/groups')).json().groups.map((g: { to: string }) => g.to)).toEqual(['beta', 'alpha']);
+  });
+
+  it('counts the messages that wait for the author', async () => {
+    await updateMessage(db, message.id, { expectedVersion: 1, status: 'waiting', waitingOn: 'author' }, full);
+    expect((await call('GET', '/api/messages/groups')).json().groups).toMatchObject([{ to: 'beta', count: 1, waiting_author: 1 }]);
+  });
+
+  it('applies the status, sender and type filters to counts and groups', async () => {
+    await createMessage(db, { to: 'beta', from: null, type: 'report', title: 'From the author', body: 'x' }, { source: 'human', label: 'web' });
+    expect((await call('GET', '/api/messages/groups')).json().groups).toMatchObject([{ to: 'beta', count: 2, latest: { from: 'author' } }]);
+    expect((await call('GET', '/api/messages/groups?from=alpha')).json().groups).toMatchObject([{ to: 'beta', count: 1, latest: { id: message.id } }]);
+    expect((await call('GET', '/api/messages/groups?type=request')).json().groups).toMatchObject([{ to: 'beta', count: 1 }]);
+    await updateMessage(db, message.id, { expectedVersion: 1, status: 'done' }, full);
+    expect((await call('GET', '/api/messages/groups?status=archive')).json().groups).toMatchObject([{ to: 'beta', count: 1, latest: { id: message.id } }]);
+    expect((await call('GET', '/api/messages/groups?type=request')).json().groups).toEqual([]);
+    expect((await call('GET', '/api/messages/groups?status=nonsense')).statusCode).toBe(400);
+  });
+
+  it('shows a message from an agent outside any project as external in its group', async () => {
+    await createMessage(db, { to: 'alpha', from: null, sender: 'claude.ai chat', type: 'request', title: 'Outside', body: 'x' }, { source: 'agent', label: 'claude-ai' });
+    expect((await call('GET', '/api/messages/groups')).json().groups[0]).toMatchObject({ to: 'alpha', count: 1, latest: { from: 'external', via: 'claude-ai', sender: 'claude.ai chat' } });
   });
 });
 

@@ -291,6 +291,7 @@ export type MessageEvent = {
 };
 export type MessageDetail = MessageSummary & { body: string; source: Source; created_by: string; closed_at: string | null; events: MessageEvent[] };
 export type MessageCounts = { open: number; waiting_author: number };
+export type MessageGroup = { to: string; count: number; waiting_author: number; latest: MessageSummary };
 export type MessageToken = { id: string; project: string; name: string; created_at: string; last_used_at: string | null; revoked_at: string | null };
 export type MessagePatch = { expected_version: number; reply?: string; status?: MessageStatus; waiting_on?: MessageWaitingOn };
 

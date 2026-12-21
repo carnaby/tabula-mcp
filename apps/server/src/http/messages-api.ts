@@ -5,8 +5,8 @@ import { isFresh } from '../auth/sessions.js';
 import type { Db } from '../db/client.js';
 import { createMessageToken, listMessageTokens, revokeMessageToken } from '../domain/message-tokens.js';
 import {
-  deleteMessage, listMessageEvents, MESSAGE_STATUSES, MESSAGE_TYPES, messageCounts, messageDetailView, messageSummaryView,
-  pageMessages, requireMessage, updateMessage,
+  deleteMessage, listMessageEvents, MESSAGE_STATUSES, MESSAGE_TYPES, messageCounts, messageDetailView, messageGroups,
+  messageSummaryView, pageMessages, requireMessage, updateMessage,
 } from '../domain/messages.js';
 import { MAX_PAGE_SIZE } from '../domain/paging.js';
 import { rejectNul } from '../domain/validation.js';
@@ -36,6 +36,20 @@ export const messageRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db })
   });
 
   app.get('/messages/counts', () => messageCounts(db));
+
+  app.get('/messages/groups', async (req) => {
+    const q = parse(
+      z.object({
+        from: z.string().optional(),
+        type: z.enum(MESSAGE_TYPES).optional(),
+        status: z.enum([...MESSAGE_STATUSES, 'open', 'archive', 'all']).optional(),
+      }),
+      req.query,
+    );
+    if (q.from) rejectNul(q.from, 'from');
+    const groups = await messageGroups(db, q);
+    return { groups: groups.map((g) => ({ to: g.to, count: g.count, waiting_author: g.waitingAuthor, latest: messageSummaryView(g.latest) })) };
+  });
 
   app.get('/messages/:id', async (req) => {
     const { id } = parse(idParams, req.params);

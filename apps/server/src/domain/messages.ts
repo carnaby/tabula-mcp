@@ -247,6 +247,43 @@ export async function pageMessages(
   return { items, total: total?.n ?? 0, page, pageSize };
 }
 
+export type MessageGroup = { to: string; count: number; waitingAuthor: number; latest: Message };
+
+/** Recipients with at least one matching message: its count, how many wait for the author, and the newest message. */
+export async function messageGroups(
+  db: Db,
+  f: { from?: string; type?: MessageType; status?: MessageStatusFilter },
+): Promise<MessageGroup[]> {
+  const where = and(
+    f.from ? eq(messages.fromProject, f.from) : undefined,
+    f.type ? eq(messages.type, f.type) : undefined,
+    statusCondition(f.status ?? 'open'),
+  );
+  const [totals, newest] = await Promise.all([
+    db
+      .select({
+        to: messages.toProject,
+        count: count(),
+        waitingAuthor: sql<number>`count(*) FILTER (WHERE ${messages.waitingOn} = 'author')`.mapWith(Number),
+      })
+      .from(messages)
+      .where(where)
+      .groupBy(messages.toProject),
+    db
+      .selectDistinctOn([messages.toProject])
+      .from(messages)
+      .where(where)
+      .orderBy(messages.toProject, desc(messages.updatedAt), asc(messages.id)),
+  ]);
+  const latestOf = new Map(newest.map((m) => [m.toProject, m]));
+  const groups: MessageGroup[] = [];
+  for (const t of totals) {
+    const latest = latestOf.get(t.to);
+    if (latest) groups.push({ ...t, latest });
+  }
+  return groups.sort((a, b) => b.latest.updatedAt.getTime() - a.latest.updatedAt.getTime() || a.to.localeCompare(b.to));
+}
+
 /**
  * Where a feed page continues. `t` is a timestamp as UTC text with microseconds (Postgres keeps microseconds, a JS Date
  * only milliseconds, and a cut-off value would return the same rows again). With `id` the page starts after that

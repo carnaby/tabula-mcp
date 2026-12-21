@@ -3,7 +3,7 @@ import { api, ApiError } from '../api';
 import { statedModel, TimeAgo } from '../features/common';
 import { CopyRefButton } from '../features/CopyRefButton';
 import { EditorBar } from '../features/EditorBar';
-import { MESSAGE_TONE, statusText } from '../features/inbox/InboxList';
+import { MESSAGE_TONE, statusText } from '../features/inbox/MessageCard';
 import { MessageText } from '../features/inbox/MessageText';
 import { hasSenderProject, isDeclared, isExternal, senderText, senderTitle } from '../features/inbox/sender';
 import { PageHeader } from '../features/PageHeader';

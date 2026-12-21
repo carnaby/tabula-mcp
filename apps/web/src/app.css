@@ -221,6 +221,7 @@ div.file-group__head { cursor: default; }
   color: var(--text-subtle);
   font-variant-numeric: tabular-nums;
 }
+.inbox-group__title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-subtle); }
 .file-group__latest { margin-left: auto; font-size: var(--text-xs); font-weight: 500; color: var(--text-subtle); white-space: nowrap; }
 
 /* ---------- Thoughts ---------- */
@@ -537,6 +538,7 @@ div.file-group__head { cursor: default; }
   .compact-thoughts { flex: 1 1 auto; min-width: 0; }
   .compact-thoughts > .t-btn:not(.t-icon-btn) { flex: 1; }
   .file-group__latest { display: none; }
+  .inbox-group__title { display: none; }
   .editor__title { font-size: 22px; }
   .editor__grid { grid-template-columns: minmax(0, 1fr); }
   .kind-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -2,7 +2,7 @@ import type {
   FileRevision, FileRevisionContent, Memory, MemoryKind, MemorySort, Page, Project, AgentList, RecallPreview, RefTarget, SearchHit, Source, Thought,
   ProjectFile, ProjectFileContent, ThoughtRevision, ThoughtSort,
   ActivityPage, ActivityType, Attachment, Dashboard, DocumentState, DocumentTextView, TranscriptState, WorkerStatus, ReportDetail, Report, ReportSort, ReportStatus, ReportSummary,
-  MessageCounts, MessageDetail, MessagePatch, MessageStatusFilter, MessageSummary, MessageToken, MessageType, SecurityOverview,
+  MessageCounts, MessageGroup, MessageDetail, MessagePatch, MessageStatusFilter, MessageSummary, MessageToken, MessageType, SecurityOverview,
 } from './types';
 
 /** A token stored by the release before passkeys (key "tabula.token"): removed and never sent. */
@@ -135,6 +135,8 @@ export const api = {
   resolve: (ref: string, signal?: S) => request<RefTarget>('GET', `/resolve/${encodeURIComponent(ref)}`, undefined, signal),
   messages: (f: { to?: string; from?: string; type?: MessageType | ''; status?: MessageStatusFilter; page?: number; pageSize?: number }, signal?: S) =>
     request<Page<MessageSummary>>('GET', `/messages${qs(f)}`, undefined, signal),
+  messageGroups: (f: { from?: string; type?: MessageType | ''; status?: MessageStatusFilter }, signal?: S) =>
+    request<{ groups: MessageGroup[] }>('GET', `/messages/groups${qs(f)}`, undefined, signal),
   messageCounts: (signal?: S) => request<MessageCounts>('GET', '/messages/counts', undefined, signal),
   message: (id: string, signal?: S) => request<MessageDetail>('GET', `/messages/${id}`, undefined, signal),
   updateMessage: (id: string, patch: MessagePatch) => request<MessageSummary>('PATCH', `/messages/${id}`, patch),

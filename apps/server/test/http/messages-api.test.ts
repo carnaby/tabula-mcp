@@ -117,7 +117,9 @@ describe('/api/messages/groups', () => {
 
   it('counts the messages that wait for the author', async () => {
     await updateMessage(db, message.id, { expectedVersion: 1, status: 'waiting', waitingOn: 'author' }, full);
-    expect((await call('GET', '/api/messages/groups')).json().groups).toMatchObject([{ to: 'beta', count: 1, waiting_author: 1 }]);
+    const other = await createMessage(db, { to: 'beta', from: 'alpha', type: 'request', title: 'Second', body: 'Text' }, { source: 'agent', label: 'test' });
+    await updateMessage(db, other.id, { expectedVersion: 1, status: 'waiting', waitingOn: 'sender' }, full);
+    expect((await call('GET', '/api/messages/groups')).json().groups).toMatchObject([{ to: 'beta', count: 2, waiting_author: 1 }]);
   });
 
   it('applies the status, sender and type filters to counts and groups', async () => {

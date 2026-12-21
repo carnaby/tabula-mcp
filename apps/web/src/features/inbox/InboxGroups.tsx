@@ -8,6 +8,9 @@ import { MessageCard } from './MessageCard';
 
 const PAGE_SIZE = 25;
 
+// Opening a message unmounts the Inbox, so the open groups outlive the component to still be open on Back (a reload starts collapsed).
+let lastExpanded: ReadonlySet<string> = new Set();
+
 type Scope = { status: MessageStatusFilter; from: string; type: MessageType | '' };
 
 /** The messages of one recipient, loaded when its group is opened. */
@@ -41,7 +44,7 @@ function InboxGroupMessages({ to, status, from, type }: Scope & { to: string }) 
 /** The Inbox grouped by recipient project, newest group first; a group's messages load when it is opened. */
 export function InboxGroups({ status, from, type, projects, filtered, onReset }: Scope & { projects: Project[] | undefined; filtered: boolean; onReset: () => void }) {
   const uid = useId();
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(lastExpanded);
   const groups = useQuery(
     (s) => api.messageGroups({ status, from: from || undefined, type: type || undefined }, s),
     [status, from, type],
@@ -50,6 +53,7 @@ export function InboxGroups({ status, from, type, projects, filtered, onReset }:
   const toggle = (to: string) => {
     const next = new Set(expanded);
     if (!next.delete(to)) next.add(to);
+    lastExpanded = next;
     setExpanded(next);
   };
 
@@ -64,7 +68,7 @@ export function InboxGroups({ status, from, type, projects, filtered, onReset }:
           <EmptyState icon="mail" title="No open messages">Projects send requests and reports here through their agents.</EmptyState>
         ))}
       {groups.data && groups.data.groups.length > 0 && (
-        <div className="file-groups" style={{ opacity: groups.loading ? 0.6 : 1 }}>
+        <div className="file-groups">
           {groups.data.groups.map((g, i) => {
             const open = expanded.has(g.to);
             const id = `${uid}-group-${i}`;
@@ -77,7 +81,7 @@ export function InboxGroups({ status, from, type, projects, filtered, onReset }:
                   <span className="file-group__path">{label}</span>
                   <span className="file-group__count">{g.count}</span>
                   {g.waiting_author > 0 && <Badge tone="decision">{g.waiting_author} waiting for you</Badge>}
-                  <span className="inbox-group__title">{g.latest.title}</span>
+                  <span className="inbox-group__title" title={g.latest.title}>{g.latest.title}</span>
                   <span className="file-group__latest"><TimeAgo iso={g.latest.updated_at} /></span>
                 </button>
                 <div id={id} hidden={!open}>

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { type AddressInfo, createServer, type Server, type Socket } from 'node:net';
 import { hostname, tmpdir } from 'node:os';
@@ -20,6 +20,8 @@ type CliModule = {
   MACHINE_NAME: RegExp;
   machineFromHostname(hostname: string): string;
   currentMachine(): { name: string; id: string | null };
+  writeConfigFile(data: unknown, o?: { until?: number; unless?: () => boolean }): string | null;
+  endLogin(meta: { revocation_endpoint?: unknown }, base: string, oauth: { refresh_token: string; client_id: string }): Promise<void>;
   newToken(): string;
   conflictText(c: { local: string; server: string; token: string; machine: string; version: number; at: string; by: string }): string;
   hasConflictMarker(text: string, token: string): boolean;
@@ -224,6 +226,65 @@ describe('machine names', () => {
       vi.unstubAllEnvs();
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe('login helpers', () => {
+  it('writes config.json only while the precondition allows it, and leaves no temporary file', () => {
+    const home = mkdtempSync(join(tmpdir(), 'tabula-config-'));
+    vi.stubEnv('TABULA_HOME', home);
+    try {
+      writeFileSync(join(home, 'config.json'), '{"url":"http://a"}');
+      expect(cli.writeConfigFile({ url: 'http://b' }, { unless: () => true })).toBeNull();
+      expect(readFileSync(join(home, 'config.json'), 'utf8')).toBe('{"url":"http://a"}');
+      expect(readdirSync(home)).toEqual(['config.json']);
+      expect(cli.writeConfigFile({ url: 'http://c' }, { unless: () => false })).toBe(join(home, 'config.json'));
+      expect(JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'))).toEqual({ url: 'http://c' });
+      expect(readdirSync(home)).toEqual(['config.json']);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('sends the previous refresh token only to a revocation endpoint on the server\'s own origin', async () => {
+    const bodies: string[] = [];
+    const server = createHttpServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => (bodies.push(`${req.url} ${body}`), res.end()));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const oauth = { refresh_token: 'old-refresh', client_id: 'old-client' };
+    try {
+      await cli.endLogin({ revocation_endpoint: `${base}/oauth/revoke` }, base, oauth);
+      expect(bodies).toEqual(['/oauth/revoke token=old-refresh&client_id=old-client']);
+      for (const endpoint of ['http://localhost:1/oauth/revoke', `${base.replace('http:', 'https:')}/oauth/revoke`, 'not a url', undefined]) {
+        await cli.endLogin({ revocation_endpoint: endpoint }, base, oauth);
+      }
+      await cli.endLogin({ revocation_endpoint: `${base}/oauth/revoke` }, 'http://127.0.0.2:1', oauth);
+      expect(bodies).toHaveLength(1);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('a revocation that cannot reach the server leaves one line and no token', async () => {
+    const gone = createHttpServer();
+    await new Promise<void>((r) => gone.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${(gone.address() as AddressInfo).port}`;
+    await new Promise((r) => gone.close(r));
+    const written: string[] = [];
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => (written.push(String(chunk)), true));
+    try {
+      await cli.endLogin({ revocation_endpoint: `${base}/oauth/revoke` }, base, { refresh_token: 'old-refresh', client_id: 'old-client' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(written).toHaveLength(1);
+    expect(written[0]).toMatch(/^tabula: the previous login of this computer could not be ended \(.+\); revoke it on the Security page of Tabula\n$/);
+    expect(written[0]).not.toContain('old-refresh');
   });
 });
 

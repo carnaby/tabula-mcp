@@ -281,14 +281,19 @@ const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * to new files), and a reader in another tabula process sees the old file or the new one, never half of one. Windows
  * ignores the mode (the user profile folder is private already) and can refuse a rename for a moment while another
  * process reads the file: the rename is tried again, because a rotated refresh token that is not saved is lost.
+ * `unless`: checked right before every rename; when it returns true nothing is written and the result is null.
  */
-function writeConfigFile(data, { until } = {}) {
+export function writeConfigFile(data, { until, unless } = {}) {
   mkdirSync(tabulaHome(), { recursive: true, mode: 0o700 });
   const file = configFile();
   const tmp = `${file}.${process.pid}.tmp`;
   rmSync(tmp, { force: true });
   writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
   for (let attempt = 1; ; attempt++) {
+    if (unless?.()) {
+      rmSync(tmp, { force: true });
+      return null;
+    }
     try {
       renameSync(tmp, file);
       return file;
@@ -722,10 +727,14 @@ const tokenFields = (data) => ({
  * belongs to the login it replaced, is dropped (this command still uses it). A failure is no network error: it says so.
  */
 function saveLogin(conn, deadline, fromRefreshToken) {
+  const replaced = (saved) => isOAuthLogin(saved.oauth) && saved.oauth.refresh_token !== fromRefreshToken;
   try {
     const saved = readConfigOrEmpty();
-    if (isOAuthLogin(saved.oauth) && saved.oauth.refresh_token !== fromRefreshToken) return;
-    writeConfigFile({ ...saved, url: conn.url, oauth: conn.oauth }, { until: deadline ? deadline + HOOK_EXIT_GRACE_MS : undefined });
+    if (replaced(saved)) return;
+    writeConfigFile({ ...saved, url: conn.url, oauth: conn.oauth }, {
+      until: deadline ? deadline + HOOK_EXIT_GRACE_MS : undefined,
+      unless: () => replaced(readConfigOrEmpty()),
+    });
   } catch (e) {
     const why = e instanceof CliError ? e.message : (e?.code ?? e?.message ?? String(e));
     throw Object.assign(new CliError(`the renewed Tabula login could not be saved to ${configFile()} (${why}); if the next command is refused, run tabula login <url> again`), {
@@ -1276,13 +1285,22 @@ async function callJson(url, init, what) {
 
 const isHttpUrl = (v) => typeof v === 'string' && /^https?:\/\/[^/]+/.test(v);
 
+function sameOrigin(a, b) {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Ends a login at the server's revocation endpoint (RFC 7009) with its refresh token, which ends its connection.
- * Best effort: the endpoint answers 200 whatever the token was, so the answer is not read; a server without the
- * endpoint is skipped, and a network failure leaves one line (the connection stays on the Security page).
+ * The token goes only to an endpoint on the server's own origin (`base`, the verified issuer); any other endpoint, or
+ * none, is skipped. Best effort: the endpoint answers 200 whatever the token was, so the answer is not read, and a
+ * network failure leaves one line (the connection stays on the Security page).
  */
-async function endLogin(meta, oauth) {
-  if (!isHttpUrl(meta.revocation_endpoint)) return;
+export async function endLogin(meta, base, oauth) {
+  if (!isHttpUrl(meta.revocation_endpoint) || !sameOrigin(meta.revocation_endpoint, base)) return;
   try {
     await fetch(meta.revocation_endpoint, {
       method: 'POST',
@@ -1417,7 +1435,7 @@ async function oauthLogin(url, flags, machine) {
     // The login this one replaces on this computer ends, but only once the new one is saved, and only at the server
     // it was made with (the same address, whose issuer was just verified).
     const previous = String(saved.url || '').replace(/\/+$/, '') === base && isOAuthLogin(saved.oauth) ? saved.oauth : null;
-    if (previous && previous.refresh_token !== oauth.refresh_token) await endLogin(meta, previous);
+    if (previous && previous.refresh_token !== oauth.refresh_token) await endLogin(meta, base, previous);
     return 0;
   } finally {
     callback.close();
@@ -1667,8 +1685,7 @@ const HELP = `tabula ${VERSION} — keeps a repository's untracked files (handof
 
 Usage:
   tabula login <url> [--machine <name>] [--no-browser]
-                                       sign in through the browser (an app connection for this computer, named
-                                       after it: --machine, else the name saved at the last login, else the hostname)
+                                       sign in through the browser (an app connection for this computer)
   tabula status                        show what push and pull would do
   tabula push [--force]                upload new and changed files; never deletes
   tabula pull [--force]                download missing and newer files; never deletes local files

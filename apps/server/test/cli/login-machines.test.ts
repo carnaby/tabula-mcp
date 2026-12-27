@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import { oauthConnections, oauthRefreshTokens } from '../../src/db/schema.js';
+import { oauthClients, oauthConnections, oauthRefreshTokens } from '../../src/db/schema.js';
 import { useTestDb } from '../helpers.js';
 import { type RunResult, runCli, tempDir } from './harness.js';
 import { configOf, env, rewrite, useLoginServer } from './login-flow.js';
@@ -81,10 +81,13 @@ describe('tabula login names the machine', { timeout: 90_000 }, () => {
     for (const name of ['cloud', 'A.B', '-lap', 'a'.repeat(27)]) {
       const r = await runCli(['login', server.url, '--machine', name], { cwd: home, env: env(home) });
       expect(r.code, name).toBe(1);
-      expect(r.stderr, name).toMatch(/--machine/);
+      expect(r.stderr, name).toMatch(/--machine takes/);
     }
     const eq = await runCli(['login', server.url, '--machine=cloud'], { cwd: home, env: env(home) });
     expect(eq.code).toBe(1);
+    expect(eq.stderr).toMatch(/--machine takes/);
+    // No client was registered and no connection made.
+    expect(await db.select().from(oauthClients)).toHaveLength(0);
     expect(await db.select().from(oauthConnections)).toHaveLength(0);
     const other = await runCli(['status', '--machine', 'lap'], { cwd: home, env: env(home) });
     expect(other.code).toBe(1);

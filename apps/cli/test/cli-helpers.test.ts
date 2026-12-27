@@ -1,8 +1,11 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { type AddressInfo, createServer, type Server, type Socket } from 'node:net';
+import { hostname, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 type Status = 'in-sync' | 'new' | 'changed' | 'newer-on-server' | 'conflict' | 'missing-locally' | 'deleted-on-server' | 'gone';
 type CliModule = {
@@ -13,7 +16,15 @@ type CliModule = {
   isSafeRelPath(path: string): boolean;
   classify(e: { local: string | null; base: string | null; server: string | null }): Status;
   checkText(bytes: Uint8Array): { ok: true; text: string } | { ok: false; reason: string };
-  parseArgs(argv: string[]): { cmd: string | undefined; args: string[]; flags: Set<string> };
+  parseArgs(argv: string[]): { cmd: string | undefined; args: string[]; flags: Set<string>; values: Record<string, string> };
+  MACHINE_NAME: RegExp;
+  machineFromHostname(hostname: string): string;
+  currentMachine(): { name: string; id: string | null };
+  newToken(): string;
+  conflictText(c: { local: string; server: string; token: string; machine: string; version: number; at: string; by: string }): string;
+  hasConflictMarker(text: string, token: string): boolean;
+  goneItems(before: string, after: string): string[];
+  backupStamp(now: Date): string;
   pullFailure(error: unknown, o: { hook: boolean; deadline?: number; now?: number }): 'deadline' | 'stop' | 'skip' | 'failed';
   makeApi(
     conn: { url: string; oauth: { access_token: string; expires_at: number; refresh_token: string; client_id: string } },
@@ -93,7 +104,31 @@ describe('checkText', () => {
 
 describe('command line', () => {
   it('splits the command, the arguments and the flags', () => {
-    expect(cli.parseArgs(['push', '--force', 'x'])).toEqual({ cmd: 'push', args: ['x'], flags: new Set(['--force']) });
+    expect(cli.parseArgs(['push', '--force', 'x'])).toEqual({ cmd: 'push', args: ['x'], flags: new Set(['--force']), values: {} });
+  });
+
+  it.each([
+    [['login', '--machine', 'lap', 'https://x']],
+    [['login', '--machine=lap', 'https://x']],
+  ])('takes the value of %j', (argv) => {
+    const parsed = cli.parseArgs(argv);
+    expect(parsed).toMatchObject({ cmd: 'login', args: ['https://x'], values: { machine: 'lap' } });
+    expect(parsed.flags).toEqual(new Set(['--machine']));
+  });
+
+  it.each([
+    [['history', 'p', '--output'], '--output needs a value'],
+    [['login', '--machine', '--no-browser'], '--machine needs a value'],
+    [['login', '--machine=', 'https://x'], '--machine needs a value'],
+  ])('refuses %j', (argv, message) => expect(() => cli.parseArgs(argv)).toThrow(message));
+
+  it('reports a missing value as a usage error, and a hook still exits 0', () => {
+    const file = fileURLToPath(CLI_URL);
+    const run = (...args: string[]) => spawnSync(process.execPath, [file, ...args], { encoding: 'utf8', input: '' });
+    expect(run('login', '--machine')).toMatchObject({ status: 1, stderr: 'tabula: --machine needs a value\n' });
+    for (const cmd of ['pull', 'prompt']) {
+      expect(run(cmd, '--hook', '--machine')).toMatchObject({ status: 0, stderr: 'tabula: --machine needs a value\n' });
+    }
   });
 
   it('runs only when started directly, and answers --version and unknown commands', () => {
@@ -145,5 +180,91 @@ describe('pull failures', () => {
       hang.close();
       if (reject.listening) reject.close();
     }
+  });
+});
+
+describe('machine names', () => {
+  it.each([
+    ['DESKTOP-AB12CD', 'desktop-ab12cd'],
+    ['My Laptop.local', 'my-laptop-local'],
+    ['Žltý_Kôň', 'zlty-kon'],
+    ['---', 'pc'],
+    ['', 'pc'],
+    ['CLOUD', 'pc'],
+    [`${'a'.repeat(25)}-bcde`, 'a'.repeat(25)],
+  ])('a name from the hostname %j is %s', (from, name) => expect(cli.machineFromHostname(from)).toBe(name));
+
+  it('keeps a long hostname within the rule', () => {
+    const name = cli.machineFromHostname('abcdefghij'.repeat(3));
+    expect(name).toBe('abcdefghijabcdefghijabcdef');
+    expect(name).toMatch(cli.MACHINE_NAME);
+  });
+
+  it.each(['desk', 'box-1', 'a', 'a'.repeat(26)])('accepts %s', (name) => expect(cli.MACHINE_NAME.test(name)).toBe(true));
+  it.each(['a.b', 'a_b', '-a', 'a-', 'A', '', 'a'.repeat(27)])('refuses %j', (name) => expect(cli.MACHINE_NAME.test(name)).toBe(false));
+
+  it('reads this machine from config.json and falls back to the hostname', () => {
+    const home = mkdtempSync(join(tmpdir(), 'tabula-machine-'));
+    vi.stubEnv('TABULA_HOME', home);
+    const saved = (config: string) => {
+      writeFileSync(join(home, 'config.json'), config);
+      return cli.currentMachine();
+    };
+    const fallback = { name: cli.machineFromHostname(hostname()), id: null };
+    try {
+      expect(cli.currentMachine()).toEqual(fallback);
+      expect(saved('{"machine":"desk","machine_id":"0123456789abcdef"}')).toEqual({ name: 'desk', id: '0123456789abcdef' });
+      expect(saved('{"machine":"desk","machine_id":"not hex"}')).toEqual({ name: 'desk', id: null });
+      expect(saved('{"machine":"cloud","machine_id":"0123456789abcdef"}')).toEqual(fallback);
+      expect(saved('{"machine":"A.B","machine_id":"0123456789abcdef"}')).toEqual(fallback);
+      expect(saved('{"machine":7}')).toEqual(fallback);
+      expect(saved('not json')).toEqual(fallback);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('conflict markers', () => {
+  const token = '0123456789abcdef';
+
+  it('makes a token of 16 hex characters, a new one each time', () => {
+    expect(cli.newToken()).toMatch(/^[0-9a-f]{16}$/);
+    expect(cli.newToken()).not.toBe(cli.newToken());
+  });
+
+  it('puts both versions between markers, each ending with a line break', () => {
+    const at = '2026-01-02 03:04';
+    const expected = `<<<<<<< tabula-conflict ${token} this computer (desk)\nmine\n=======\ntheirs\n`
+      + `>>>>>>> tabula-conflict ${token} Tabula version 7, ${at} UTC, tabula-cli-lap\n`;
+    const c = { token, machine: 'desk', version: 7, at, by: 'tabula-cli-lap' };
+    expect(cli.conflictText({ ...c, local: 'mine', server: 'theirs' })).toBe(expected);
+    expect(cli.conflictText({ ...c, local: 'mine\n', server: 'theirs\n' })).toBe(expected);
+  });
+
+  it.each([
+    [`<<<<<<< tabula-conflict ${token} this computer (desk)\ntext\n`, true],
+    [`text\r\n>>>>>>> tabula-conflict ${token} Tabula version 7\r\n`, true],
+    [`<<<<<<< tabula-conflict fedcba9876543210 this computer (desk)\n`, false],
+    [` <<<<<<< tabula-conflict ${token} this computer (desk)\n`, false],
+    ['=======\n', false],
+  ])('finds a marker of its own token in %j: %s', (text, expected) => expect(cli.hasConflictMarker(text, token)).toBe(expected));
+});
+
+describe('gone items', () => {
+  it('lists the list items and headings that are no longer there', () => {
+    expect(cli.goneItems('# A\n- x\n- y\ntext\n', '# A\n- y\n')).toEqual(['- x']);
+  });
+
+  it('compares trimmed lines, keeps the old order and lists each once', () => {
+    const before = '## B\n  * one\n12. two\n- x\n- x\n- kept\nplain\n-dash\n';
+    expect(cli.goneItems(before, '    - kept\r\n')).toEqual(['## B', '* one', '12. two', '- x']);
+  });
+});
+
+describe('backup stamp', () => {
+  it('is the UTC time down to milliseconds', () => {
+    expect(cli.backupStamp(new Date('2026-01-02T03:04:05.006Z'))).toBe('20260102-030405-006');
   });
 });

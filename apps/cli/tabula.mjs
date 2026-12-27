@@ -9,7 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -134,14 +134,84 @@ export function checkText(bytes) {
   }
 }
 
+/** Options that take a value, as `--name value` or `--name=value`. */
+const VALUE_FLAGS = ['--machine', '--output'];
+
 export function parseArgs(argv) {
   const flags = new Set();
+  const values = {};
   const args = [];
-  for (const a of argv) {
-    if (a.startsWith('--')) flags.add(a);
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const eq = a.indexOf('=');
+    const name = eq < 0 ? a : a.slice(0, eq);
+    if (VALUE_FLAGS.includes(name)) {
+      let value = a.slice(eq + 1);
+      if (eq < 0) value = argv[i + 1]?.startsWith('--') ? undefined : argv[++i];
+      if (!value) throw new CliError(`${name} needs a value`);
+      flags.add(name);
+      values[name.slice(2)] = value;
+    } else if (a.startsWith('--')) flags.add(a);
     else args.push(a);
   }
-  return { cmd: args.shift(), args, flags };
+  return { cmd: args.shift(), args, flags, values };
+}
+
+/**
+ * The name of one computer: up to 26 characters, so that "tabula-cli-<name>-NN" fits a connection name. The server
+ * imports this rule (src/domain/machines.ts).
+ */
+export const MACHINE_NAME = /^[a-z0-9](?:[a-z0-9-]{0,24}[a-z0-9])?$/;
+
+/** The name of the environment without a disk of its own, never a computer's. */
+const CLOUD_MACHINE = 'cloud';
+
+const isMachineName = (name) => typeof name === 'string' && MACHINE_NAME.test(name) && name !== CLOUD_MACHINE;
+
+/** A machine name made of the hostname; "pc" when nothing usable is left of it. */
+export function machineFromHostname(host) {
+  const slug = host
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-/, '')
+    .slice(0, 26)
+    .replace(/-$/, '');
+  return isMachineName(slug) ? slug : 'pc';
+}
+
+/** 16 hex characters that tell the markers of one conflict from any other text. */
+export const newToken = () => randomBytes(8).toString('hex');
+
+const CONFLICT_OPEN = '<<<<<<< tabula-conflict';
+const CONFLICT_CLOSE = '>>>>>>> tabula-conflict';
+const endLine = (text) => (text.endsWith('\n') ? text : `${text}\n`);
+
+/** Both versions of a file in conflict, between markers; `at` is "YYYY-MM-DD HH:MM" in UTC. */
+export function conflictText({ local, server, token, machine, version, at, by }) {
+  return `${CONFLICT_OPEN} ${token} this computer (${machine})\n${endLine(local)}=======\n${endLine(server)}`
+    + `${CONFLICT_CLOSE} ${token} Tabula version ${version}, ${at} UTC, ${by}\n`;
+}
+
+/** Whether either marker of this conflict is still in the text: one of the two is enough. */
+export function hasConflictMarker(text, token) {
+  return text.split('\n').some((line) => line.startsWith(`${CONFLICT_OPEN} ${token} `) || line.startsWith(`${CONFLICT_CLOSE} ${token} `));
+}
+
+/** List items and headings, the lines whose loss is worth reporting. */
+const ITEM = /^(?:- |\* |\d+\. |#)/;
+
+/** The items of `before` that `after` no longer has, trimmed, in their old order, each once. */
+export function goneItems(before, after) {
+  const items = (text) => text.split('\n').map((line) => line.trim()).filter((line) => ITEM.test(line));
+  const kept = new Set(items(after));
+  return [...new Set(items(before))].filter((item) => !kept.has(item));
+}
+
+/** "YYYYMMDD-HHMMSS-mmm" in UTC, the folder name of one backup. */
+export function backupStamp(now) {
+  return now.toISOString().replace(/[-:Z]/g, '').replace(/[T.]/g, '-');
 }
 
 /** "0:05", "2:41", "1:02:03" (the server and the UI write times the same way; the server imports this). */
@@ -179,6 +249,16 @@ function readConfigOrEmpty() {
   } catch {
     return {};
   }
+}
+
+/**
+ * This computer's name and id, as saved at login. Without a usable name (a login made before names) the name comes
+ * from the hostname and there is no id.
+ */
+export function currentMachine() {
+  const { machine, machine_id: id } = readConfigOrEmpty();
+  if (!isMachineName(machine)) return { name: machineFromHostname(hostname()), id: null };
+  return { name: machine, id: typeof id === 'string' && /^[0-9a-f]{16}$/.test(id) ? id : null };
 }
 
 const RENAME_PAUSE_MS = 50;
@@ -1364,10 +1444,10 @@ const FLAGS = {
 };
 
 export async function main(argv) {
-  const { cmd, args, flags } = parseArgs(argv);
-  if (cmd === 'pull' && flags.has('--hook')) return runHook();
-  if (cmd === 'prompt' && flags.has('--hook')) return runPromptHook();
   try {
+    const { cmd, args, flags } = parseArgs(argv);
+    if (cmd === 'pull' && flags.has('--hook')) return runHook();
+    if (cmd === 'prompt' && flags.has('--hook')) return runPromptHook();
     if (!cmd) {
       out(flags.has('--version') ? VERSION : HELP);
       return 0;
@@ -1404,7 +1484,9 @@ export async function main(argv) {
     if (v) err(`tabula: the server offers tabula ${v} (you have ${VERSION}); run tabula update`);
     return code;
   } catch (e) {
-    return fail(e);
+    const code = fail(e);
+    // A hook never fails the session, not even on a command line it cannot read.
+    return argv.includes('--hook') && ['pull', 'prompt'].includes(argv.find((a) => !a.startsWith('--'))) ? 0 : code;
   }
 }
 

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -11,7 +12,10 @@ import { cliConfig, seedProject, TEST_TOKEN, useTestDb, useTestTokens } from '..
 import { CLI, git, makeRepo, readText, runCli, startProxy, tempDir, useServer, writeFile } from './harness.js';
 
 type Conflict = { local: string; server: string; token: string; machine: string; version: number; at: string; by: string };
-const { conflictText } = (await import(pathToFileURL(CLI).href)) as { conflictText(c: Conflict): string };
+const { conflictText, machineFromHostname } = (await import(pathToFileURL(CLI).href)) as {
+  conflictText(c: Conflict): string;
+  machineFromHostname(host: string): string;
+};
 
 const db = useTestDb();
 useTestTokens(db);
@@ -208,6 +212,22 @@ describe('tabula push and pull', { timeout: 60_000 }, () => {
     expect(pull.stderr).not.toMatch(/tasks\.json/);
     const st = await runCli(['status'], { cwd: a, env: env() });
     expect(st.stdout).toMatch(/not matched\s+\.vscode\/tasks\.json \(on server, not matched by sync\)/);
+  });
+
+  it('status names the machine: the one saved at login, else one made of the hostname', async () => {
+    const a = makeRepo(tempDir('tabula-n-'), cfg);
+    const firstLine = async (machine?: unknown) => {
+      writeFile(home, 'config.json', JSON.stringify({ ...cliConfig(server.url), ...(machine !== undefined && { machine }) }));
+      const st = await runCli(['status'], { cwd: a, env: { TABULA_HOME: home, TABULA_URL: server.url } });
+      expect(st.code, st.stderr).toBe(0);
+      return st.stdout.split('\n')[0];
+    };
+    expect(await firstLine('box-1')).toBe(`Tabula project demo at ${server.url}, machine box-1`);
+    // A login from 2.1 has no name, and a name edited by hand that breaks the rule counts as none.
+    const fromHost = `Tabula project demo at ${server.url}, machine ${machineFromHostname(hostname())}`;
+    expect(await firstLine()).toBe(fromHost);
+    expect(await firstLine('cloud')).toBe(fromHost);
+    expect(await firstLine('Not A Name')).toBe(fromHost);
   });
 
   it('gives each worktree its own project (the folder name) and its own sync state', async () => {

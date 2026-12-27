@@ -265,8 +265,11 @@ function readConfigOrEmpty() {
 export function currentMachine() {
   const { machine, machine_id: id } = readConfigOrEmpty();
   if (!isMachineName(machine)) return { name: machineFromHostname(hostname()), id: null };
-  return { name: machine, id: typeof id === 'string' && /^[0-9a-f]{16}$/.test(id) ? id : null };
+  return { name: machine, id: isMachineId(id) ? id : null };
 }
+
+/** A machine id: 16 random hex characters, made when a login first saves the machine's name. */
+const isMachineId = (id) => typeof id === 'string' && /^[0-9a-f]{16}$/.test(id);
 
 const RENAME_PAUSE_MS = 50;
 /** Blocks this thread for `ms` (a sync pause between attempts, without busy waiting). */
@@ -693,7 +696,7 @@ async function rotateRefreshToken(conn, ms, deadline) {
   const data = await res.json().catch(() => ({}));
   if (res.ok && typeof data.access_token === 'string' && typeof data.refresh_token === 'string') {
     conn.oauth = { ...o, ...tokenFields(data) };
-    saveLogin(conn, deadline);
+    saveLogin(conn, deadline, o.refresh_token);
     return true;
   }
   if (data.error === 'invalid_grant') return false;
@@ -713,10 +716,16 @@ const tokenFields = (data) => ({
   expires_at: Date.now() + (Number(data.expires_in) > 0 ? Number(data.expires_in) : 3600) * 1000,
 });
 
-/** Saves a renewed pair; in hook mode never past the hook's hard exit. A failure is no network error: it says so. */
-function saveLogin(conn, deadline) {
+/**
+ * Saves a pair renewed from `fromRefreshToken`; in hook mode never past the hook's hard exit. Only while config.json
+ * still holds the login the renewal came from (or no login): a tabula login saved meanwhile wins, and this pair, which
+ * belongs to the login it replaced, is dropped (this command still uses it). A failure is no network error: it says so.
+ */
+function saveLogin(conn, deadline, fromRefreshToken) {
   try {
-    writeConfigFile({ ...readConfigOrEmpty(), url: conn.url, oauth: conn.oauth }, { until: deadline ? deadline + HOOK_EXIT_GRACE_MS : undefined });
+    const saved = readConfigOrEmpty();
+    if (isOAuthLogin(saved.oauth) && saved.oauth.refresh_token !== fromRefreshToken) return;
+    writeConfigFile({ ...saved, url: conn.url, oauth: conn.oauth }, { until: deadline ? deadline + HOOK_EXIT_GRACE_MS : undefined });
   } catch (e) {
     const why = e instanceof CliError ? e.message : (e?.code ?? e?.message ?? String(e));
     throw Object.assign(new CliError(`the renewed Tabula login could not be saved to ${configFile()} (${why}); if the next command is refused, run tabula login <url> again`), {
@@ -900,7 +909,7 @@ async function status(repo, api, conn) {
   const scanned = scan(repo, state, server, { candidates: true });
   const { entries, unmatched } = scanned;
   const issues = scanned.issues.filter((i) => !open.has(i.path));
-  out(`Tabula project ${repo.config.project} at ${conn.url}`);
+  out(`Tabula project ${repo.config.project} at ${conn.url}, machine ${currentMachine().name}`);
   const shown = entries.filter((e) => !open.has(e.path) && LABELS[e.status]).map((e) => ({ path: e.path, label: LABELS[e.status], note: '' }));
   for (const [path, why] of open) shown.push({ path, label: LABELS.unresolved, note: why === 'large' ? LARGE_NOTE : '' });
   shown.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -1228,11 +1237,16 @@ const CALLBACK_PATH = '/callback';
  */
 const LOGIN_TIMEOUT_MS = Math.min(10 * 60000, Math.max(0, Number(process.env.TABULA_LOGIN_TIMEOUT_MS)) || 10 * 60000);
 
-async function login(args, flags) {
+async function login(args, flags, values) {
+  // Checked before anything is sent: the name becomes the connection's name and the label of everything it writes.
+  if (values.machine !== undefined && !isMachineName(values.machine)) {
+    throw new CliError('--machine takes 1 to 26 lowercase letters, digits and dashes, starting and ending with a letter or digit; "cloud" is reserved');
+  }
+  const machine = values.machine ?? currentMachine().name;
   const url = (args[0] ?? '').replace(/\/+$/, '');
   if (!/^https?:\/\/[^/]+/.test(url)) throw new CliError('usage: tabula login <url>, e.g. tabula login https://tabula.example.com');
   if (!(await offersOAuth(url))) throw new CliError(`${url} does not offer a browser login; it needs an update of Tabula`);
-  return oauthLogin(url, flags);
+  return oauthLogin(url, flags, machine);
 }
 
 /** Whether the server signs the CLI in with OAuth (it has TABULA_PUBLIC_URL and so describes /api as a protected resource). */
@@ -1261,6 +1275,26 @@ async function callJson(url, init, what) {
 }
 
 const isHttpUrl = (v) => typeof v === 'string' && /^https?:\/\/[^/]+/.test(v);
+
+/**
+ * Ends a login at the server's revocation endpoint (RFC 7009) with its refresh token, which ends its connection.
+ * Best effort: the endpoint answers 200 whatever the token was, so the answer is not read; a server without the
+ * endpoint is skipped, and a network failure leaves one line (the connection stays on the Security page).
+ */
+async function endLogin(meta, oauth) {
+  if (!isHttpUrl(meta.revocation_endpoint)) return;
+  try {
+    await fetch(meta.revocation_endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token: oauth.refresh_token, client_id: oauth.client_id }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (e) {
+    const why = e.name === 'TimeoutError' ? 'timed out' : (e.cause?.code ?? e.message);
+    err(`tabula: the previous login of this computer could not be ended (${why}); revoke it on the Security page of Tabula`);
+  }
+}
 
 /**
  * A one-shot loopback server for the browser's answer; the system picks its port (RFC 8252). Only the answer that
@@ -1319,7 +1353,7 @@ function openBrowser(url) {
  * OAuth for the CLI: its own client, PKCE, the owner's approval in the browser, a connection for /api (spec §2).
  * Neither the code, the verifier nor a token is ever printed.
  */
-async function oauthLogin(url, flags) {
+async function oauthLogin(url, flags, machine) {
   const meta = await callJson(`${url}/.well-known/oauth-authorization-server`, {}, 'reading the server metadata');
   if (![meta.issuer, meta.registration_endpoint, meta.authorization_endpoint, meta.token_endpoint].every(isHttpUrl)) {
     throw new CliError(`${url} does not describe its OAuth endpoints; is it a Tabula server?`);
@@ -1342,7 +1376,7 @@ async function oauthLogin(url, flags) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        client_name: 'tabula CLI', redirect_uris: [`http://127.0.0.1${CALLBACK_PATH}`], grant_types: ['authorization_code', 'refresh_token'],
+        client_name: `tabula CLI (${machine})`, redirect_uris: [`http://127.0.0.1${CALLBACK_PATH}`], grant_types: ['authorization_code', 'refresh_token'],
         response_types: ['code'], token_endpoint_auth_method: 'none',
       }),
     }, 'registering the CLI');
@@ -1374,8 +1408,16 @@ async function oauthLogin(url, flags) {
     }
     // A shared token saved by tabula 1.x is no longer used; it goes.
     const { token: _replaced, ...saved } = readConfigOrEmpty();
-    const file = writeConfigFile({ ...saved, url: base, oauth: { client_id: client.client_id, token_endpoint: meta.token_endpoint, ...tokenFields(tokens) } });
+    const oauth = { client_id: client.client_id, token_endpoint: meta.token_endpoint, ...tokenFields(tokens) };
+    // The id stays with the name: a new name is another machine as far as the machine files go.
+    const machineId = saved.machine === machine && isMachineId(saved.machine_id) ? saved.machine_id : randomBytes(8).toString('hex');
+    const file = writeConfigFile({ ...saved, url: base, machine, machine_id: machineId, oauth });
     out(`Logged in to ${base}. Saved ${file}`);
+    out(`machine ${machine} (change it with tabula login --machine <name> <url>)`);
+    // The login this one replaces on this computer ends, but only once the new one is saved, and only at the server
+    // it was made with (the same address, whose issuer was just verified).
+    const previous = String(saved.url || '').replace(/\/+$/, '') === base && isOAuthLogin(saved.oauth) ? saved.oauth : null;
+    if (previous && previous.refresh_token !== oauth.refresh_token) await endLogin(meta, previous);
     return 0;
   } finally {
     callback.close();
@@ -1624,7 +1666,9 @@ const err = (line) => process.stderr.write(`${line}\n`);
 const HELP = `tabula ${VERSION} — keeps a repository's untracked files (handoff state, private specs and plans) in Tabula
 
 Usage:
-  tabula login <url> [--no-browser]    sign in through the browser (an app connection for this computer)
+  tabula login <url> [--machine <name>] [--no-browser]
+                                       sign in through the browser (an app connection for this computer, named
+                                       after it: --machine, else the name saved at the last login, else the hostname)
   tabula status                        show what push and pull would do
   tabula push [--force]                upload new and changed files; never deletes
   tabula pull [--force]                download missing and newer files; never deletes local files
@@ -1653,12 +1697,12 @@ function fail(e) {
 
 /** Options each command accepts (pull --hook is handled before this check). */
 const FLAGS = {
-  help: [], version: [], login: ['--no-browser'], status: [], push: ['--force'], pull: ['--force'], rm: [], install: [], update: [],
+  help: [], version: [], login: ['--no-browser', '--machine'], status: [], push: ['--force'], pull: ['--force'], rm: [], install: [], update: [],
 };
 
 export async function main(argv) {
   try {
-    const { cmd, args, flags } = parseArgs(argv);
+    const { cmd, args, flags, values } = parseArgs(argv);
     if (cmd === 'pull' && flags.has('--hook')) return runHook();
     if (cmd === 'prompt' && flags.has('--hook')) return runPromptHook();
     if (!cmd) {
@@ -1681,7 +1725,7 @@ export async function main(argv) {
       out(VERSION);
       return 0;
     }
-    if (cmd === 'login') return await login(args, flags);
+    if (cmd === 'login') return await login(args, flags, values);
     if (cmd === 'install') return install();
     if (cmd === 'update') return await update(readConnection());
     const conn = requireConnection(readConnection());

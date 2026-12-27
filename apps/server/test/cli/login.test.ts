@@ -32,6 +32,8 @@ describe('tabula login through the browser', { timeout: 60_000 }, () => {
     expect(r.stdout).toContain(`Logged in to ${server.url}`);
     expect(configOf(home)).toEqual({
       url: server.url,
+      machine: 'desk',
+      machine_id: expect.stringMatching(/^[0-9a-f]{16}$/),
       oauth: {
         client_id: expect.any(String), refresh_token: expect.any(String), access_token: expect.any(String), expires_at: expect.any(Number),
         token_endpoint: `${server.url}/oauth/token`,
@@ -41,10 +43,10 @@ describe('tabula login through the browser', { timeout: 60_000 }, () => {
     const { oauth } = configOf(home);
     for (const secret of [oauth.access_token, oauth.refresh_token]) expect(r.stdout + r.stderr).not.toContain(secret);
     if (process.platform !== 'win32') expect(statSync(join(home, 'config.json')).mode & 0o777).toBe(0o600);
-    expect((await db.select().from(oauthConnections))[0]).toMatchObject({ name: 'tabula-cli', resource: 'api', revokedAt: null });
+    expect((await db.select().from(oauthConnections))[0]).toMatchObject({ name: 'tabula-cli-desk', resource: 'api', revokedAt: null });
     const push = await runCli(['push'], { cwd: repo, env: env(home) });
     expect(push.code, push.stderr).toBe(0);
-    expect((await db.select().from(projectFiles))[0]).toMatchObject({ path: 'docs/a.md', updatedBy: 'tabula-cli', updatedByModel: null });
+    expect((await db.select().from(projectFiles))[0]).toMatchObject({ path: 'docs/a.md', updatedBy: 'tabula-cli-desk', updatedByModel: null });
   });
 
   it('refreshes an expired access token and keeps the rotated pair', async () => {

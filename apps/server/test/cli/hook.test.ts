@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { type AddressInfo, createServer, type Socket } from 'node:net';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cliConfig, seedProject, useTestDb, useTestTokens } from '../helpers.js';
 import { noRoleText, roleText } from '../../src/domain/agents.js';
@@ -152,6 +152,28 @@ describe('tabula pull --hook', { timeout: 60_000 }, () => {
       expect(marked()).toEqual(paths);
       expect(Object.keys(unresolved()).sort()).toEqual(paths);
     }
+  });
+
+  it('names the real backup folder of a linked worktree', async () => {
+    const root = tempDir('tabula-hw-');
+    const path = 'docs/handoff/state.md';
+    const a = makeRepo(join(root, 'a'), cfg, { [path]: 'v1\n' });
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    const b = join(root, 'b');
+    git(root, 'clone', '-q', a, b);
+    const w = join(root, 'w');
+    git(b, 'worktree', 'add', '-q', '-b', 'side', w);
+    expect((await runCli(['pull'], { cwd: w, env: env() })).code).toBe(0);
+    writeFileSync(join(a, ...path.split('/')), 'from A\n');
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    writeFileSync(join(w, ...path.split('/')), 'from W\n');
+    const r = await runCli(['pull', '--hook'], { cwd: w, env: env() });
+    expect(r.code).toBe(0);
+    const { backup } = JSON.parse(readFileSync(join(b, '.git', 'worktrees', 'w', 'tabula-sync.json'), 'utf8')).unresolved[path];
+    const folder = backup.slice(0, backup.indexOf('tabula-backup') + 'tabula-backup'.length);
+    expect(isAbsolute(folder)).toBe(true);
+    expect(readText(w, path)).toContain('from W');
+    expect(r.stdout).toContain(`tabula: unresolved conflict in ${path} (both versions are in the file; backups in ${folder}); merge before you write them`);
   });
 
   it('names at most 10 unresolved files, and a path with odd characters only as "a file"', async () => {

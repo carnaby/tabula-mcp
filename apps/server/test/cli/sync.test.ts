@@ -514,6 +514,24 @@ describe('conflicts keep both versions', { timeout: 60_000 }, () => {
     expect((await getFile(db, 'demo', 'docs/handoff/state.md')).content).toBe('- one\n- three from B\n');
   });
 
+  it('reads a version 1 sync state and keeps its bases: a newer server copy is pulled, no conflict', async () => {
+    const root = tempDir('tabula-v1-');
+    const a = makeRepo(join(root, 'a'), cfg, { 'docs/plan.md': 'v1\n' });
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    const b = join(root, 'b');
+    git(root, 'clone', '-q', a, b);
+    writeFile(b, 'docs/plan.md', 'v1\n');
+    // As tabula 2.1 wrote it.
+    writeFile(b, '.git/tabula-sync.json', `${JSON.stringify({ version: 1, project: 'demo', files: { 'docs/plan.md': sha('v1\n') } }, null, 2)}\n`);
+    writeFile(a, 'docs/plan.md', 'v2\n');
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    const pull = await runCli(['pull'], { cwd: b, env: envDesk() });
+    expect(pull.code, pull.stderr).toBe(0);
+    expect(pull.stdout).toMatch(/1 pulled, 0 conflicts/);
+    expect(readText(b, 'docs/plan.md')).toBe('v2\n');
+    expect(syncState(b)).toMatchObject({ version: 2, files: { 'docs/plan.md': sha('v2\n') }, unresolved: {} });
+  });
+
   it('pull writes both versions between markers, backs up the local copy, and keeps reporting it until merged', async () => {
     const { b } = await diverged();
     const pull = await runCli(['pull'], { cwd: b, env: envDesk() });
@@ -694,6 +712,7 @@ describe('conflicts keep both versions', { timeout: 60_000 }, () => {
     expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
     writeFile(a, 'docs/handoff/state.md', '- other\n');
     const push = await runCli(['push'], { cwd: a, env: envDesk() });
+    expect(push.code, push.stderr).toBe(0);
     const line = push.stdout.split('\n').find((l) => l.startsWith('  - l'))!;
     expect([...line.slice(2)]).toHaveLength(120);
     expect(line.endsWith('…')).toBe(true);
@@ -712,8 +731,8 @@ describe('conflicts keep both versions', { timeout: 60_000 }, () => {
     expect(push.stderr).not.toContain('--force');
     const forced = await runCli(['push', '--force'], { cwd: b, env: envDesk() });
     expect(forced.code, forced.stderr).toBe(0);
-    const v1 = (await listFiles(db, 'demo'))[0]!;
-    expect(v1.version).toBe(2);
+    const replaced = (await listFiles(db, 'demo'))[0]!;
+    expect(replaced.version).toBe(2);
     expect(forced.stdout).toMatch(/the server's version 1 \(\S+\) is kept in the history: tabula history docs\/plan\.md 1/);
   });
 

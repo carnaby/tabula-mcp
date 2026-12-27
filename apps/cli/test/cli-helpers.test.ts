@@ -228,6 +228,14 @@ describe('machine names', () => {
 });
 
 describe('conflict markers', () => {
+  it('sees an opening marker behind a byte-order mark at the start of the file', () => {
+    const token = '0123456789abcdef';
+    const text = cli.conflictText({ local: 'a', server: 'b', token, machine: 'desk', version: 2, at: '2026-12-27 10:00', by: 'x' });
+    const opening = text.split('\n')[0]!;
+    expect(cli.hasConflictMarker(`${String.fromCharCode(0xfeff)}${opening}\nmerged\n`, token)).toBe(true);
+    expect(cli.hasConflictMarker(`merged\n${String.fromCharCode(0xfeff)}${opening}\n`, token)).toBe(false);
+  });
+
   const token = '0123456789abcdef';
 
   it('makes a token of 16 hex characters, a new one each time', () => {

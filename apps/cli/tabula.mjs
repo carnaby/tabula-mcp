@@ -201,7 +201,9 @@ export function conflictText({ local, server, token, machine, version, at, by })
 
 /** Whether either marker of this conflict is still in the text: one of the two is enough. */
 export function hasConflictMarker(text, token) {
-  return text.split('\n').some((line) => line.startsWith(`${CONFLICT_OPEN} ${token} `) || line.startsWith(`${CONFLICT_CLOSE} ${token} `));
+  // An editor may save the merged file with a byte-order mark in front of the first marker.
+  const start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  return text.slice(start).split('\n').some((line) => line.startsWith(`${CONFLICT_OPEN} ${token} `) || line.startsWith(`${CONFLICT_CLOSE} ${token} `));
 }
 
 /** List items and headings, the lines whose loss is worth reporting. */
@@ -412,13 +414,27 @@ function saveSyncState(repo, state) {
   const tmp = `${state.file}.${process.pid}.tmp`;
   try {
     writeFileSync(tmp, text);
+  } catch (e) {
+    rmSync(tmp, { force: true }); // a full disk: the old state stays as it was
+    throw e;
+  }
+  try {
     renameSync(tmp, state.file);
-  } catch {
-    // A rename Windows refuses for a moment (another process reads the file): write it in place.
+  } catch (e) {
     rmSync(tmp, { force: true });
+    // Only a rename Windows refuses for a moment (another process reads the file) is written in place.
+    if (!['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e;
     writeFileSync(state.file, text);
   }
 }
+
+/** A path inside the git directory as this command prints it: from the repository root, or absolute in a linked worktree. */
+function gitDirPath(repo, abs) {
+  const rel = relative(repo.root, abs);
+  return rel.startsWith('..') || isAbsolute(rel) ? abs : rel.split(sep).join('/');
+}
+
+const backupRoot = (repo) => join(repo.gitDir, 'tabula-backup');
 
 /**
  * Keeps `bytes`, the local copy of `path` about to be replaced, in <git-dir>/tabula-backup/<stamp>/<path>: outside the
@@ -431,7 +447,7 @@ export function backupLocal(repo, path, bytes, now = new Date()) {
   const parts = path.split('/');
   let abs;
   for (let n = 1; ; n++) {
-    abs = join(repo.gitDir, 'tabula-backup', n === 1 ? stamp : `${stamp}-${n}`, ...parts);
+    abs = join(backupRoot(repo), n === 1 ? stamp : `${stamp}-${n}`, ...parts);
     if (!existsSync(abs)) break;
   }
   try {
@@ -440,8 +456,7 @@ export function backupLocal(repo, path, bytes, now = new Date()) {
   } catch (e) {
     throw new CliError(`backing up ${path}: ${describeFsError(e, abs)}`);
   }
-  const rel = relative(repo.root, abs);
-  return rel.startsWith('..') || isAbsolute(rel) ? abs : rel.split(sep).join('/');
+  return gitDirPath(repo, abs);
 }
 
 /**
@@ -461,6 +476,8 @@ function unresolvedNow(repo, state) {
 
 /** A path as the hook may print it; anything else is "a file" (the hook's lines go into the agent's context). */
 const hookPath = (path) => (/^[A-Za-z0-9._/-]+$/.test(path) ? path : 'a file');
+/** A folder on this computer as the hook may print it (drive letters and backslashes allowed, no line breaks). */
+const hookFolder = (path) => (/^[A-Za-z0-9._/\\: -]+$/.test(path) ? path : 'the git directory (tabula-backup)');
 
 function readLocal(root, path) {
   try {
@@ -1171,7 +1188,7 @@ async function pull(repo, api, { force, hook }) {
     if (pulled || downloadsLeft || notes.length) out(`tabula: ${[restored, ...notes].join('; ')}`);
     if (open.length) {
       const more = open.length > 10 ? ` and ${open.length - 10} more` : '';
-      out(`tabula: unresolved conflict in ${open.slice(0, 10).map(hookPath).join(', ')}${more} (both versions are in the file; backups in .git/tabula-backup); merge before you write them`);
+      out(`tabula: unresolved conflict in ${open.slice(0, 10).map(hookPath).join(', ')}${more} (both versions are in the file; backups in ${hookFolder(gitDirPath(repo, backupRoot(repo)))}); merge before you write them`);
     }
   } else {
     out(`tabula pull ${repo.config.project}: ${pulled} pulled, ${conflicts} conflicts${failed ? `, ${failed} failed` : ''}`);

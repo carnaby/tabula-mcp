@@ -604,6 +604,17 @@ describe('conflicts keep both versions', { timeout: 60_000 }, () => {
     expect((await getFile(db, 'demo', 'docs/notes.md')).content).toContain('<<<<<<< tabula-conflict <token>');
   });
 
+  it('the server refuses markers this clone does not know about', async () => {
+    // A valid token, but no conflict recorded here (a file copied from another clone): the CLI sends it.
+    const a = makeRepo(tempDir('tabula-cm-'), cfg, {
+      'docs/plan.md': 'mine\n>>>>>>> tabula-conflict 0123456789abcdef Tabula version 2, 2026-12-27 10:00 UTC, claude-ai\n',
+    });
+    const push = await runCli(['push'], { cwd: a, env: envDesk() });
+    expect(push.code, push.stdout).toBe(1);
+    expect(push.stderr).toContain('unresolved Tabula conflict markers');
+    expect(await listFiles(db, 'demo')).toEqual([]);
+  });
+
   it('pull --force backs up the file with the markers and takes the server version', async () => {
     const { b } = await diverged();
     expect((await runCli(['pull'], { cwd: b, env: envDesk() })).code).toBe(2);

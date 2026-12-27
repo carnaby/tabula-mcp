@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Db } from '../../src/db/client.js';
 import { projects } from '../../src/db/schema.js';
-import { getFile, putFile, setStatePaths } from '../../src/domain/files.js';
+import { getFile, listFiles, putFile, setStatePaths } from '../../src/domain/files.js';
 import { createMemory, getMemory } from '../../src/domain/memories.js';
 import { setSyncConfig } from '../../src/domain/sync-config.js';
 import { createThought, getThought, HUMAN, listRevisions } from '../../src/domain/thoughts.js';
@@ -301,6 +301,17 @@ describe('MCP endpoint', () => {
     const r = await client.callTool({ name: 'write_file', arguments: { model: 'claude-opus-5-5', project: 'demo', path: 'docs/escaped.md', content: big } });
     expect(r.isError, textOf(r).slice(0, 200)).toBeFalsy();
     expect((await getFile(db, 'demo', 'docs/escaped.md')).size).toBe(1_048_576);
+    await client.close();
+  });
+
+  it('refuses a write_file whose content still has tabula conflict markers', async () => {
+    await setSyncConfig(db, 'demo', { sync: ['docs/**'], state: [] });
+    const client = await connect('/mcp', bearer);
+    const content = 'mine\n>>>>>>> tabula-conflict 0123456789abcdef Tabula version 2, 2026-12-27 10:00 UTC, claude-ai\n';
+    const r = await client.callTool({ name: 'write_file', arguments: { model: 'claude-opus-5-5', project: 'demo', path: 'docs/plan.md', content } });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toMatch(/^400: .*unresolved Tabula conflict markers/);
+    expect(await listFiles(db, 'demo')).toEqual([]);
     await client.close();
   });
 

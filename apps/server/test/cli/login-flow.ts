@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { expect } from 'vitest';
 import type { Db } from '../../src/db/client.js';
 import { seedProject } from '../helpers.js';
-import { pendingOf, signedInCookie, useAuthServer } from '../oauth-flow.js';
+import { offeredForm, signedInCookie, useAuthServer } from '../oauth-flow.js';
 import { makeRepo, spawnCli, tempDir } from './harness.js';
 
 /** `tabula login` through the browser against a real OAuth server, for the CLI tests. */
@@ -30,15 +30,12 @@ export function useLoginServer(db: Db) {
     const page = await fetch(authorizeUrl, { headers: { cookie }, redirect: 'manual' });
     expect(page.status).toBe(200);
     const html = await page.text();
-    const name = /id="name"[^>]*value="([^"]*)"/.exec(html)?.[1];
-    expect(name, 'the consent page proposes a connection name').toBeDefined();
-    const box = /<input[^>]*name="replace"[^>]*>/.exec(html)?.[0];
-    const replace = box && /\schecked[\s>]/.test(box) ? /value="([^"]*)"/.exec(box)?.[1] : undefined;
-    const suggested = /name="suggested" value="([^"]*)"/.exec(html)?.[1];
+    const form = offeredForm(html);
+    expect(form.name, 'the consent page proposes a connection name').toBeDefined();
     const decided = await fetch(`${server.url}/oauth/authorize`, {
       method: 'POST', redirect: 'manual',
       headers: { cookie, origin: server.url, 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ pending: pendingOf(html), decision, name: name!, ...(suggested !== undefined && { suggested }), ...(replace !== undefined && { replace }) }),
+      body: new URLSearchParams({ ...form, decision }),
     });
     expect(decided.status).toBe(302);
     await fetch(decided.headers.get('location')!);

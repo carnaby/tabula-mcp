@@ -6,7 +6,8 @@ import { createSession } from '../../src/auth/sessions.js';
 import { oauthAccessTokens, oauthCodes, oauthConnections, oauthPending, oauthRefreshTokens, uiSessions } from '../../src/db/schema.js';
 import { buildApp } from '../../src/http/app.js';
 import { TEST_PUBLIC_URL, testConfig, useTestDb } from '../helpers.js';
-import { authorizeQuery, CALLBACK, decide, newPkce, obtainCode, pendingOf, registerClient, signedInCookie } from '../oauth-flow.js';
+import { lastUsedText } from '../../src/auth/oauth/consent-page.js';
+import { authorizeQuery, CALLBACK, decide, newPkce, obtainCode, offeredForm, pendingOf, registerClient, signedInCookie } from '../oauth-flow.js';
 
 const db = useTestDb();
 let app: FastifyInstance;
@@ -216,7 +217,8 @@ describe('POST /oauth/authorize', () => {
     const cookie = await signedInCookie(db);
     const { clientId, page, pending } = await claudeCodeAgain(cookie);
     expect(page).toContain('(last used just now)');
-    const res = await decide(app, cookie, pending, { name: 'claude-code-2', suggested: 'claude-code-2', replace: 'claude-code' });
+    expect(page).toContain(`<input type="hidden" name="occupant" value="${first.conn.id}">`);
+    const res = await decide(app, cookie, pending, { ...offeredForm(page), replace: 'claude-code' });
     expect(res.statusCode).toBe(302);
     expect(await liveNames()).toEqual(['claude-code']);
     const [live] = await db.select().from(oauthConnections).where(and(eq(oauthConnections.name, 'claude-code'), isNull(oauthConnections.revokedAt)));
@@ -242,11 +244,54 @@ describe('POST /oauth/authorize', () => {
     expect(page).toContain('value="claude-code" required');
     expect(page).toContain('name="replace" value="claude-code" checked');
     expect(page).not.toContain('name="suggested"');
-    const res = await decide(app, cookie, pending, { name: 'claude-code', replace: 'claude-code' });
+    // The browser sends the form as offered.
+    const res = await decide(app, cookie, pending, offeredForm(page));
     expect(res.statusCode).toBe(302);
     const live = await db.select().from(oauthConnections).where(isNull(oauthConnections.revokedAt));
     expect(live).toHaveLength(1);
     expect(live[0]).toMatchObject({ name: 'claude-code', clientId });
+  });
+
+  it('replaces only the connection the page showed, never one created meanwhile under that name', async () => {
+    const dead = await liveConnection('claude-code');
+    const past = new Date(Date.now() - 1000);
+    await db.update(oauthRefreshTokens).set({ expiresAt: past }).where(eq(oauthRefreshTokens.connectionId, dead.conn.id));
+    await db.update(oauthAccessTokens).set({ expiresAt: past }).where(eq(oauthAccessTokens.connectionId, dead.conn.id));
+    await db.update(oauthCodes).set({ expiresAt: past }).where(eq(oauthCodes.connectionId, dead.conn.id));
+    // Two consent pages open at once (two machines), both offering the dead connection ticked.
+    const cookie = await signedInCookie(db);
+    const a = await claudeCodeAgain(cookie);
+    const b = await claudeCodeAgain(cookie);
+    expect(b.page).toContain('name="replace" value="claude-code" checked');
+    expect((await decide(app, cookie, a.pending, offeredForm(a.page))).statusCode).toBe(302);
+    const [byA] = await db.select().from(oauthConnections).where(and(eq(oauthConnections.name, 'claude-code'), isNull(oauthConnections.revokedAt)));
+    expect(byA).toMatchObject({ clientId: a.clientId });
+
+    const late = await decide(app, cookie, b.pending, offeredForm(b.page));
+    expect(late.statusCode).toBe(400);
+    expect(late.body).toContain('A connection named &quot;claude-code&quot; was created meanwhile');
+    // The page shows the state now: A's connection is in use, so a free name and the unticked offer.
+    expect(late.body).toContain('value="claude-code-2" required');
+    expect(late.body).toContain(`name="occupant" value="${byA!.id}"`);
+    expect(late.body).not.toContain(' checked');
+    expect(await liveNames()).toEqual(['claude-code']);
+    const [still] = await db.select().from(oauthConnections).where(eq(oauthConnections.id, byA!.id));
+    expect(still!.revokedAt).toBeNull();
+  });
+
+  it('never replaces on an occupant id that is missing, malformed or another connection\'s', async () => {
+    const first = await liveConnection('claude-code');
+    const other = await liveConnection('other');
+    const cookie = await signedInCookie(db);
+    const { page, pending } = await claudeCodeAgain(cookie);
+    const offered = offeredForm(page);
+    for (const occupant of [undefined, 'not-a-uuid', other.conn.id, '00000000-0000-4000-8000-000000000000']) {
+      const { occupant: _, ...rest } = offered;
+      const fields = { ...rest, replace: 'claude-code', ...(occupant !== undefined && { occupant }) };
+      expect((await decide(app, cookie, pending, fields)).statusCode, String(occupant)).toBe(400);
+    }
+    expect(await liveNames()).toEqual(['claude-code', 'other']);
+    expect(await tokenWorks(first.pair.accessToken)).toBe(true);
   });
 
   it('keeps the proposed name within 40 characters', async () => {
@@ -258,22 +303,23 @@ describe('POST /oauth/authorize', () => {
     expect(page.body).toContain(`name="replace" value="${long}">`);
   });
 
-  it('replaces a live connection the owner names in the field only with the box for that name ticked', async () => {
+  it('a refused taken name gets the free proposal again, and replaces only with the box for that name ticked', async () => {
     const first = await liveConnection('claude-code');
     const cookie = await signedInCookie(db);
-    const { clientId, pending } = await claudeCodeAgain(cookie);
+    const { clientId, page, pending } = await claudeCodeAgain(cookie);
 
     // The owner types the taken name over the proposal, without ticking.
-    const refused = await decide(app, cookie, pending, { name: 'claude-code', suggested: 'claude-code-2' });
+    const refused = await decide(app, cookie, pending, { ...offeredForm(page), name: 'claude-code' });
     expect(refused.statusCode).toBe(400);
-    expect(refused.body).toContain('exists already');
-    expect(refused.body).toContain('Tick Replace');
-    // The owner's unticked box stays unticked.
+    expect(refused.body).toContain('A connection named &quot;claude-code&quot; is in use. The field now proposes a free name');
+    expect(refused.body).not.toContain('Tick Replace');
+    expect(refused.body).toContain('value="claude-code-2" required');
     expect(refused.body).toContain('name="replace" value="claude-code">');
     expect(refused.body).not.toContain(' checked');
     expect(await tokenWorks(first.pair.accessToken)).toBe(true);
 
-    const replaced = await decide(app, cookie, pending, { name: 'claude-code', replace: 'claude-code' });
+    // Typed name and the box for it, with the connection the page showed.
+    const replaced = await decide(app, cookie, pending, { ...offeredForm(refused.body), name: 'claude-code', replace: 'claude-code' });
     expect(replaced.statusCode).toBe(302);
     expect(await tokenWorks(first.pair.accessToken)).toBe(false);
     const live = (await db.select().from(oauthConnections).where(eq(oauthConnections.name, 'claude-code'))).filter((c) => c.revokedAt === null);
@@ -290,10 +336,19 @@ describe('POST /oauth/authorize', () => {
     const { page, pending } = await claudeCodeAgain(cookie);
     expect(page).toContain('name="replace" value="claude-code">');
 
-    // The owner types another taken name and ticks the box; the box still names claude-code.
-    const typed = await decide(app, cookie, pending, { name: 'claude-ai', suggested: 'claude-code-2', replace: 'claude-code' });
+    // The owner ticks the offer and also types another name: which one was meant is asked, nothing is ignored.
+    const both = await decide(app, cookie, pending, { ...offeredForm(page), name: 'claude-ai', replace: 'claude-code' });
+    expect(both.statusCode).toBe(400);
+    expect(both.body).toContain('You ticked Replace “claude-code” instead and changed the name too. Untick the box to use the name you typed, or put back “claude-code-2”');
+    expect(both.body).toContain('value="claude-ai" required');
+    expect(both.body).toContain('<input type="hidden" name="suggested" value="claude-code-2">');
+    expect(both.body).toContain('name="replace" value="claude-code" checked');
+    // Unticked, the typed name is taken: the free variant of it is proposed, nothing ticked.
+    const { replace: _, ...unticked } = offeredForm(both.body);
+    const typed = await decide(app, cookie, pending, unticked);
     expect(typed.statusCode).toBe(400);
-    expect(typed.body).toContain('A connection named &quot;claude-ai&quot; exists already');
+    expect(typed.body).toContain('A connection named &quot;claude-ai&quot; is in use');
+    expect(typed.body).toContain('value="claude-ai-2" required');
     expect(typed.body).toContain('name="replace" value="claude-ai">');
     expect(typed.body).not.toContain(' checked');
     // A suggestion that is no variant of the ticked name does not turn the box into a name either.
@@ -311,5 +366,23 @@ describe('POST /oauth/authorize', () => {
     const { pending } = await claudeCodeAgain(cookie);
     expect((await decide(app, cookie, pending, { name: 'claude-code-2', suggested: 'claude-code-2', replace: 'claude-code' })).statusCode).toBe(302);
     expect(await liveNames()).toEqual(['claude-code-2']);
+  });
+});
+
+describe('lastUsedText', () => {
+  it('says how long ago, from the time of the request', () => {
+    const now = new Date('2026-06-15T12:00:00Z');
+    const ago = (ms: number) => lastUsedText(new Date(now.getTime() - ms), now);
+    expect(lastUsedText(null, now)).toBe('never');
+    expect(ago(0)).toBe('just now');
+    expect(ago(59_999)).toBe('just now');
+    // A time ahead of the request (another clock) is just now too.
+    expect(ago(-5 * 60_000)).toBe('just now');
+    expect(ago(60_000)).toBe('1 minute ago');
+    expect(ago(59 * 60_000)).toBe('59 minutes ago');
+    expect(ago(3600_000)).toBe('1 hour ago');
+    expect(ago(23 * 3600_000 + 59 * 60_000)).toBe('23 hours ago');
+    expect(ago(24 * 3600_000)).toBe('1 day ago');
+    expect(ago(40 * 24 * 3600_000)).toBe('40 days ago');
   });
 });

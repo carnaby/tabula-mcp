@@ -2,6 +2,7 @@ import { and, count, desc, eq, gt, inArray, isNull, lte, notExists, or, sql } fr
 import type { Db } from '../../db/client.js';
 import { oauthAccessTokens, oauthClients, oauthCodes, oauthConnections, oauthPending, oauthRefreshTokens } from '../../db/schema.js';
 import { badRequest, conflict, isUniqueViolation, notFound } from '../../domain/errors.js';
+import { MAX_LABEL_LENGTH } from '../../domain/validation.js';
 import { connectionNameProblem } from '../names.js';
 import { hashSecret, newSecret } from '../secrets.js';
 import type { ResourceKind } from '../settings.js';
@@ -115,13 +116,10 @@ export async function isConnectionDead(q: Q, connectionId: string, now: Date): P
   return !row!.alive;
 }
 
-/** The longest connection name (an agent label). */
-const MAX_NAME = 40;
-
 /** `base-n`, `base` shortened so the whole fits 40 characters and no separator stands before the number. */
 export function connectionNameVariant(base: string, n: number): string {
   const suffix = `-${n}`;
-  const head = base.slice(0, MAX_NAME - suffix.length).replace(/[-._]+$/, '');
+  const head = base.slice(0, MAX_LABEL_LENGTH - suffix.length).replace(/[-._]+$/, '');
   return `${head || 'app'}${suffix}`;
 }
 

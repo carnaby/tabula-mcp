@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { projectFiles } from '../../src/db/schema.js';
 import { agentWriteFile } from '../../src/agent/operations.js';
 import { getFile, listFiles, putFile } from '../../src/domain/files.js';
 import { getSyncConfig } from '../../src/domain/sync-config.js';
 import { cliConfig, seedProject, TEST_TOKEN, useTestDb, useTestTokens } from '../helpers.js';
-import { git, makeRepo, readText, runCli, startProxy, tempDir, useServer, writeFile } from './harness.js';
+import { CLI, git, makeRepo, readText, runCli, startProxy, tempDir, useServer, writeFile } from './harness.js';
+
+type Conflict = { local: string; server: string; token: string; machine: string; version: number; at: string; by: string };
+const { conflictText } = (await import(pathToFileURL(CLI).href)) as { conflictText(c: Conflict): string };
 
 const db = useTestDb();
 useTestTokens(db);
@@ -84,11 +88,15 @@ describe('tabula push and pull', { timeout: 60_000 }, () => {
     expect(pushB.code).toBe(2);
     expect(pushB.stderr).toMatch(/conflict docs\/plan\.md/);
     expect((await getFile(db, 'demo', 'docs/plan.md')).content).toBe('from A\n');
+    // pull puts both versions in the file; push refuses it until they are merged by hand.
     expect((await runCli(['pull'], { cwd: b, env: env() })).code).toBe(2);
-    expect(readText(b, 'docs/plan.md')).toBe('from B\n');
+    expect(readText(b, 'docs/plan.md')).toMatch(/^<<<<<<< tabula-conflict [0-9a-f]{16} [^]*from B\n=======\nfrom A\n>>>>>>> /);
     expect((await runCli(['status'], { cwd: b, env: env() })).code).toBe(2);
+    expect((await runCli(['push', '--force'], { cwd: b, env: env() })).code).toBe(2);
+    expect((await getFile(db, 'demo', 'docs/plan.md')).content).toBe('from A\n');
 
-    expect((await runCli(['push', '--force'], { cwd: b, env: env() })).code).toBe(0);
+    writeFile(b, 'docs/plan.md', 'from B\n');
+    expect((await runCli(['push'], { cwd: b, env: env() })).code).toBe(0);
     expect((await getFile(db, 'demo', 'docs/plan.md')).content).toBe('from B\n');
 
     writeFile(a, 'docs/plan.md', 'A again\n');
@@ -395,7 +403,7 @@ describe('tabula and the agents that write over MCP', { timeout: 60_000 }, () =>
     const conflicted = await runCli(['pull'], { cwd: a, env: env() });
     expect(conflicted.code).toBe(2);
     expect(conflicted.stderr).toMatch(/conflict docs\/plan\.md/);
-    expect(readText(a, 'docs/plan.md')).toBe('v3 local\n');
+    expect(readText(a, 'docs/plan.md')).toMatch(/^<<<<<<< tabula-conflict [^]*v3 local\n=======\nv3 cloud\n>>>>>>> /);
     const push = await runCli(['push'], { cwd: a, env: env() });
     expect(push.code).toBe(2);
     expect((await getFile(db, 'demo', 'docs/plan.md')).content).toBe('v3 cloud\n');
@@ -456,5 +464,267 @@ describe('tabula login, status, rm and errors', { timeout: 60_000 }, () => {
     expect(anonymous.code).toBe(1);
     expect(anonymous.stderr).toMatch(/tabula login/);
     expect((await runCli(['push', '--forse'], { cwd: a, env: env() })).code).toBe(1);
+  });
+});
+
+describe('conflicts keep both versions', { timeout: 60_000 }, () => {
+  // This computer's name, as tabula login saves it: the first marker names it.
+  const envDesk = () => {
+    writeFile(home, 'config.json', JSON.stringify({ ...cliConfig(server.url), machine: 'desk' }));
+    return { TABULA_HOME: home, TABULA_URL: server.url };
+  };
+  type SyncState = { version: number; files: Record<string, string>; unresolved: Record<string, { token: string; serverSha: string; backup: string; at: string }> };
+  const syncState = (dir: string): SyncState => JSON.parse(readFileSync(join(dir, '.git', 'tabula-sync.json'), 'utf8'));
+  const sha = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
+  const minute = (d: Date) => d.toISOString().slice(0, 16).replace('T', ' ');
+  const OPEN = /^<<<<<<< tabula-conflict [0-9a-f]{16} /m;
+  const CLOSE = /^>>>>>>> tabula-conflict [0-9a-f]{16} /m;
+
+  /** A pushed docs/plan.md ("v1"), clone b in sync, then "from A" pushed by a and `local` written in b. */
+  async function diverged(local: string | Buffer = 'from B\n', path = 'docs/plan.md') {
+    const root = tempDir('tabula-cf-');
+    const a = makeRepo(join(root, 'a'), cfg, { [path]: 'v1\n' });
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    const b = join(root, 'b');
+    git(root, 'clone', '-q', a, b);
+    expect((await runCli(['pull'], { cwd: b, env: envDesk() })).code).toBe(0);
+    writeFile(a, path, 'from A\n');
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    writeFile(b, path, local);
+    return { a, b };
+  }
+
+  it('known behaviour: a copy rewritten from what was read before the last pull is pushed without a conflict', async () => {
+    // The session read v1, a pull (the hook on resume) brought v2, and the agent writes its version built on v1: the
+    // CLI sees a plain local change. The hook's notice about state changed during the session (a later task) is the
+    // answer to this, not the sync state.
+    const root = tempDir('tabula-s1-');
+    const a = makeRepo(join(root, 'a'), cfg, { 'docs/handoff/state.md': '- one\n' });
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    const b = join(root, 'b');
+    git(root, 'clone', '-q', a, b);
+    expect((await runCli(['pull'], { cwd: b, env: envDesk() })).code).toBe(0);
+    const read = readText(b, 'docs/handoff/state.md');
+    writeFile(a, 'docs/handoff/state.md', '- one\n- two from A\n');
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    expect((await runCli(['pull'], { cwd: b, env: envDesk() })).code).toBe(0);
+    writeFile(b, 'docs/handoff/state.md', `${read}- three from B\n`);
+    const push = await runCli(['push'], { cwd: b, env: envDesk() });
+    expect(push.code, push.stderr).toBe(0);
+    expect((await getFile(db, 'demo', 'docs/handoff/state.md')).content).toBe('- one\n- three from B\n');
+  });
+
+  it('pull writes both versions between markers, backs up the local copy, and keeps reporting it until merged', async () => {
+    const { b } = await diverged();
+    const pull = await runCli(['pull'], { cwd: b, env: envDesk() });
+    expect(pull.code).toBe(2);
+    const state = syncState(b);
+    expect(state.version).toBe(2);
+    const u = state.unresolved['docs/plan.md']!;
+    expect(u.token).toMatch(/^[0-9a-f]{16}$/);
+    const f = await getFile(db, 'demo', 'docs/plan.md');
+    const expected = conflictText({
+      local: 'from B\n', server: 'from A\n', token: u.token, machine: 'desk', version: f.version, at: minute(f.updatedAt), by: f.updatedBy,
+    });
+    expect(readText(b, 'docs/plan.md')).toBe(expected);
+    expect(u.backup).toMatch(/^\.git\/tabula-backup\/\d{8}-\d{6}-\d{3}\/docs\/plan\.md$/);
+    expect(readText(b, u.backup)).toBe('from B\n');
+    expect(u.serverSha).toBe(sha('from A\n'));
+    expect(state.files['docs/plan.md']).toBe(sha('from A\n'));
+    expect(pull.stderr).toContain(
+      `conflict docs/plan.md: both versions are now in the file between tabula-conflict markers (your copy is backed up in ${u.backup}); merge them, then tabula push`,
+    );
+    expect(pull.stdout).toMatch(/1 conflicts/);
+
+    const again = await runCli(['pull'], { cwd: b, env: envDesk() });
+    expect(again.code).toBe(2);
+    expect(again.stderr).toMatch(/^unresolved docs\/plan\.md: /m);
+    expect(readText(b, 'docs/plan.md')).toBe(expected);
+    expect(syncState(b).unresolved['docs/plan.md']).toEqual(u);
+
+    const st = await runCli(['status'], { cwd: b, env: envDesk() });
+    expect(st.code).toBe(2);
+    expect(st.stdout).toMatch(/^ {2}unresolved\s+docs\/plan\.md$/m);
+  });
+
+  it('push refuses a file with both markers or only one of them left, even with --force', async () => {
+    const { b } = await diverged();
+    expect((await runCli(['pull'], { cwd: b, env: envDesk() })).code).toBe(2);
+    const refusal = 'unresolved docs/plan.md: merge the two versions between the tabula-conflict markers, then push';
+    for (const args of [['push'], ['push', '--force']]) {
+      const r = await runCli(args, { cwd: b, env: envDesk() });
+      expect(r.code, args.join(' ')).toBe(2);
+      expect(r.stderr).toContain(refusal);
+    }
+    // Only the closing marker left.
+    writeFile(b, 'docs/plan.md', readText(b, 'docs/plan.md').replace(OPEN, 'kept: '));
+    expect(readText(b, 'docs/plan.md')).not.toMatch(OPEN);
+    expect(readText(b, 'docs/plan.md')).toMatch(CLOSE);
+    const r = await runCli(['push', '--force'], { cwd: b, env: envDesk() });
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain(refusal);
+    expect((await getFile(db, 'demo', 'docs/plan.md')).content).toBe('from A\n');
+  });
+
+  it('pushes the file once merged by hand and forgets the conflict', async () => {
+    const { b } = await diverged();
+    expect((await runCli(['pull'], { cwd: b, env: envDesk() })).code).toBe(2);
+    writeFile(b, 'docs/plan.md', 'from A and B\n');
+    const push = await runCli(['push'], { cwd: b, env: envDesk() });
+    expect(push.code, push.stderr).toBe(0);
+    expect((await getFile(db, 'demo', 'docs/plan.md')).content).toBe('from A and B\n');
+    expect(syncState(b).unresolved).toEqual({});
+    expect((await runCli(['status'], { cwd: b, env: envDesk() })).stdout).toMatch(/everything in sync/);
+  });
+
+  it('pushes a document that quotes markers of another token', async () => {
+    const a = makeRepo(tempDir('tabula-cq-'), cfg, {
+      'docs/notes.md': '# How a conflict looks\n<<<<<<< tabula-conflict <token> this computer (desk)\nmine\n=======\ntheirs\n>>>>>>> tabula-conflict <token> Tabula version 3, 2026-12-27 10:00 UTC, claude-ai\n',
+    });
+    const push = await runCli(['push'], { cwd: a, env: envDesk() });
+    expect(push.code, push.stderr).toBe(0);
+    expect((await getFile(db, 'demo', 'docs/notes.md')).content).toContain('<<<<<<< tabula-conflict <token>');
+  });
+
+  it('pull --force backs up the file with the markers and takes the server version', async () => {
+    const { b } = await diverged();
+    expect((await runCli(['pull'], { cwd: b, env: envDesk() })).code).toBe(2);
+    const marked = readText(b, 'docs/plan.md');
+    const first = syncState(b).unresolved['docs/plan.md']!.backup;
+    const pull = await runCli(['pull', '--force'], { cwd: b, env: envDesk() });
+    expect(pull.code, pull.stderr).toBe(0);
+    expect(readText(b, 'docs/plan.md')).toBe('from A\n');
+    const m = /^pulled docs\/plan\.md \(your copy is backed up in (\S+)\)$/m.exec(pull.stdout);
+    expect(m, pull.stdout).not.toBeNull();
+    expect(m![1]).not.toBe(first);
+    expect(readText(b, m![1]!)).toBe(marked);
+    expect(syncState(b).unresolved).toEqual({});
+    expect((await runCli(['status'], { cwd: b, env: envDesk() })).stdout).toMatch(/everything in sync/);
+  });
+
+  it('pull --force on a plain conflict backs up the local copy too', async () => {
+    const { b } = await diverged();
+    const pull = await runCli(['pull', '--force'], { cwd: b, env: envDesk() });
+    expect(pull.code, pull.stderr).toBe(0);
+    const m = /^pulled docs\/plan\.md \(your copy is backed up in (\S+)\)$/m.exec(pull.stdout);
+    expect(m, pull.stdout).not.toBeNull();
+    expect(readText(b, m![1]!)).toBe('from B\n');
+    expect(readText(b, 'docs/plan.md')).toBe('from A\n');
+  });
+
+  it('leaves a local copy that is not UTF-8 or holds NUL bytes alone and says why', async () => {
+    for (const [path, bytes, reason] of [
+      ['docs/latin.md', Buffer.from([0xff, 0xfe, 0x41]), 'not valid UTF-8'],
+      ['docs/nul.md', Buffer.from([0x41, 0x00, 0x42]), 'binary (contains NUL bytes)'],
+    ] as const) {
+      const { b } = await diverged(bytes, path);
+      const pull = await runCli(['pull'], { cwd: b, env: envDesk() });
+      expect(pull.code).toBe(2);
+      expect(pull.stderr).toContain(`conflict ${path}: not merged automatically (${reason}); `);
+      expect(readFileSync(join(b, ...path.split('/')))).toEqual(bytes);
+      expect(syncState(b).unresolved).toEqual({});
+      expect(existsSync(join(b, '.git', 'tabula-backup'))).toBe(false);
+    }
+  });
+
+  it('a merged file that conflicts again gets new markers with the newest server version, never gets stuck', async () => {
+    const { a, b } = await diverged();
+    expect((await runCli(['pull'], { cwd: b, env: envDesk() })).code).toBe(2);
+    const oldToken = syncState(b).unresolved['docs/plan.md']!.token;
+    writeFile(a, 'docs/plan.md', 'A2\n');
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    writeFile(b, 'docs/plan.md', 'merged\n');
+    const push = await runCli(['push'], { cwd: b, env: envDesk() });
+    expect(push.code).toBe(2);
+    expect(push.stderr).toContain('conflict docs/plan.md: changed here and on the server — run tabula pull: both versions will be put in the file');
+    const pull = await runCli(['pull'], { cwd: b, env: envDesk() });
+    expect(pull.code).toBe(2);
+    const u = syncState(b).unresolved['docs/plan.md']!;
+    expect(u.token).not.toBe(oldToken);
+    const f = await getFile(db, 'demo', 'docs/plan.md');
+    expect(f.version).toBe(3);
+    expect(readText(b, 'docs/plan.md')).toBe(conflictText({
+      local: 'merged\n', server: 'A2\n', token: u.token, machine: 'desk', version: 3, at: minute(f.updatedAt), by: f.updatedBy,
+    }));
+  });
+
+  it('status and push name an unresolved file that grew over 1 MiB', async () => {
+    const { b } = await diverged();
+    expect((await runCli(['pull'], { cwd: b, env: envDesk() })).code).toBe(2);
+    writeFile(b, 'docs/plan.md', 'x'.repeat(1_048_577));
+    const st = await runCli(['status'], { cwd: b, env: envDesk() });
+    expect(st.code).toBe(2);
+    expect(st.stdout).toMatch(/^ {2}unresolved\s+docs\/plan\.md \(larger than 1 MiB\)$/m);
+    const push = await runCli(['push'], { cwd: b, env: envDesk() });
+    expect(push.code).toBe(2);
+    expect(push.stderr).toMatch(/^unresolved docs\/plan\.md \(larger than 1 MiB\)/m);
+    expect((await getFile(db, 'demo', 'docs/plan.md')).content).toBe('from A\n');
+  });
+
+  it('push of a state file lists the items gone since the server version; other files list nothing', async () => {
+    const items = Array.from({ length: 25 }, (_, i) => `- item ${i}`);
+    const long = `- ${'l'.repeat(200)}`;
+    const a = makeRepo(tempDir('tabula-cg-'), cfg, {
+      'docs/handoff/state.md': '# State\n- keep\n- drop me\n',
+      'docs/plan.md': '- keep\n- drop me\n',
+    });
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    writeFile(a, 'docs/handoff/state.md', '# State\n- keep\n- new\n');
+    writeFile(a, 'docs/plan.md', '- keep\n');
+    const push = await runCli(['push'], { cwd: a, env: envDesk() });
+    expect(push.code, push.stderr).toBe(0);
+    expect(push.stdout).toContain('pushed docs/handoff/state.md\n  gone since v1 (1):\n  - drop me\n');
+    expect(push.stdout).not.toMatch(/gone since[^]*gone since/);
+
+    writeFile(a, 'docs/handoff/state.md', `# State\n- keep\n${items.join('\n')}\n${long}\n`);
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    writeFile(a, 'docs/handoff/state.md', '# State\n- keep\n');
+    const many = await runCli(['push'], { cwd: a, env: envDesk() });
+    expect(many.code, many.stderr).toBe(0);
+    const lines = many.stdout.split('\n');
+    const at = lines.indexOf('  gone since v3 (26):');
+    expect(at, many.stdout).toBeGreaterThan(0);
+    expect(lines.slice(at + 1, at + 21)).toEqual(items.slice(0, 20).map((i) => `  ${i}`));
+    expect(lines[at + 21]).toBe('  … and 6 more (tabula history docs/handoff/state.md 3)');
+  });
+
+  it('trims a long gone item to 120 characters', async () => {
+    const long = `- ${'l'.repeat(200)}`;
+    const a = makeRepo(tempDir('tabula-cl-'), cfg, { 'docs/handoff/state.md': `${long}\n` });
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    writeFile(a, 'docs/handoff/state.md', '- other\n');
+    const push = await runCli(['push'], { cwd: a, env: envDesk() });
+    const line = push.stdout.split('\n').find((l) => l.startsWith('  - l'))!;
+    expect([...line.slice(2)]).toHaveLength(120);
+    expect(line.endsWith('…')).toBe(true);
+  });
+
+  it('push --force names the server version kept in the history; the conflict hint never suggests --force', async () => {
+    const root = tempDir('tabula-cfh-');
+    const a = makeRepo(join(root, 'a'), cfg, { 'docs/plan.md': 'v1\n' });
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    const b = join(root, 'b');
+    git(root, 'clone', '-q', a, b);
+    writeFile(b, 'docs/plan.md', 'mine\n'); // never pulled: a conflict with version 1
+    const push = await runCli(['push'], { cwd: b, env: envDesk() });
+    expect(push.code).toBe(2);
+    expect(push.stderr).toContain('conflict docs/plan.md: changed here and on the server — run tabula pull: both versions will be put in the file');
+    expect(push.stderr).not.toContain('--force');
+    const forced = await runCli(['push', '--force'], { cwd: b, env: envDesk() });
+    expect(forced.code, forced.stderr).toBe(0);
+    const v1 = (await listFiles(db, 'demo'))[0]!;
+    expect(v1.version).toBe(2);
+    expect(forced.stdout).toMatch(/the server's version 1 \(\S+\) is kept in the history: tabula history docs\/plan\.md 1/);
+  });
+
+  it('push says when it recreates a file deleted on the server', async () => {
+    const a = makeRepo(tempDir('tabula-cr-'), cfg, { 'docs/plan.md': 'v1\n' });
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    expect((await runCli(['rm', 'docs/plan.md'], { cwd: a, env: envDesk() })).code).toBe(0);
+    writeFile(a, 'docs/plan.md', 'v2\n');
+    const push = await runCli(['push'], { cwd: a, env: envDesk() });
+    expect(push.code, push.stderr).toBe(0);
+    expect(push.stdout).toContain('recreated docs/plan.md, which was deleted on the server');
+    expect((await getFile(db, 'demo', 'docs/plan.md')).content).toBe('v2\n');
   });
 });

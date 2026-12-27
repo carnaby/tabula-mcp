@@ -118,6 +118,66 @@ describe('tabula pull --hook', { timeout: 60_000 }, () => {
     }
   });
 
+  it('keeps every file it puts markers in on record, even when the deadline cuts it off, and names them on every run', async () => {
+    const root = tempDir('tabula-hc-');
+    const paths = ['docs/handoff/one.md', 'docs/handoff/two.md'];
+    const a = makeRepo(join(root, 'a'), cfg, Object.fromEntries(paths.map((p) => [p, `${p} v1\n`])));
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    const b = join(root, 'b');
+    git(root, 'clone', '-q', a, b);
+    expect((await runCli(['pull'], { cwd: b, env: env() })).code).toBe(0);
+    for (const p of paths) writeFileSync(join(a, ...p.split('/')), `${p} from A\n`);
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    for (const p of paths) writeFileSync(join(b, ...p.split('/')), `${p} from B\n`);
+    const unresolved = () => JSON.parse(readFileSync(join(b, '.git', 'tabula-sync.json'), 'utf8')).unresolved ?? {};
+    const marked = () => paths.filter((p) => readText(b, p).includes('tabula-conflict'));
+
+    // Each download takes 1.5 s: the first conflict is merged, the second one runs into the deadline.
+    const slow = await startProxy(server.url, (url) => (url.includes('/files/content') ? 1500 : 0));
+    try {
+      const r = await runCli(['pull', '--hook'], { cwd: b, env: { ...env(slow.url), TABULA_HOOK_DEADLINE_MS: '2500' } });
+      expect(r.code).toBe(0);
+      expect(marked().length, r.stdout).toBeGreaterThanOrEqual(1);
+      expect(Object.keys(unresolved()).sort()).toEqual(marked());
+      expect(r.stdout).toContain(`tabula: unresolved conflict in ${marked().join(', ')} (both versions are in the file; backups in .git/tabula-backup); merge before you write them`);
+    } finally {
+      slow.close();
+    }
+
+    const line = `tabula: unresolved conflict in ${paths.join(', ')} (both versions are in the file; backups in .git/tabula-backup); merge before you write them`;
+    for (let run = 0; run < 2; run++) {
+      const r = await runCli(['pull', '--hook'], { cwd: b, env: env() });
+      expect(r.code).toBe(0);
+      expect(r.stdout.trim().split('\n')).toContain(line);
+      expect(marked()).toEqual(paths);
+      expect(Object.keys(unresolved()).sort()).toEqual(paths);
+    }
+  });
+
+  it('names at most 10 unresolved files, and a path with odd characters only as "a file"', async () => {
+    const root = tempDir('tabula-hm-');
+    const paths = [...Array.from({ length: 11 }, (_, i) => `docs/handoff/f${String(i).padStart(2, '0')}.md`), 'docs/handoff/odd name.md'];
+    const a = makeRepo(join(root, 'a'), cfg, Object.fromEntries(paths.map((p) => [p, 'v1\n'])));
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    const b = join(root, 'b');
+    git(root, 'clone', '-q', a, b);
+    expect((await runCli(['pull'], { cwd: b, env: env() })).code).toBe(0);
+    for (const p of paths) writeFileSync(join(a, ...p.split('/')), 'from A\n');
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    for (const p of paths) writeFileSync(join(b, ...p.split('/')), 'from B\n');
+    expect((await runCli(['pull'], { cwd: b, env: env() })).code).toBe(2);
+    const r = await runCli(['pull', '--hook'], { cwd: b, env: env() });
+    expect(r.code).toBe(0);
+    const first10 = paths.slice(0, 10).join(', ');
+    expect(r.stdout.trim().split('\n')).toEqual([
+      `tabula: unresolved conflict in ${first10} and 2 more (both versions are in the file; backups in .git/tabula-backup); merge before you write them`,
+    ]);
+    // Sorted, "docs/handoff/odd name.md" comes last; with fewer files it is named "a file".
+    for (const p of paths.slice(0, 10)) writeFileSync(join(b, ...p.split('/')), 'merged\n');
+    const fewer = await runCli(['pull', '--hook'], { cwd: b, env: env() });
+    expect(fewer.stdout).toContain('tabula: unresolved conflict in docs/handoff/f10.md, a file (both versions');
+  });
+
   it('exits 0 with one stderr line on a broken .tabula.json', async () => {
     const a = makeRepo(tempDir('tabula-h7-'), cfg);
     writeFileSync(join(a, '.tabula.json'), '{ not json');

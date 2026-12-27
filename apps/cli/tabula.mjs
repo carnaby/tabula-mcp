@@ -10,7 +10,7 @@ import {
   chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const VERSION = '2.1.1';
@@ -122,9 +122,8 @@ export function classify({ local, base, server }) {
   return 'conflict';
 }
 
-/** Only UTF-8 text up to 1 MiB without NUL bytes is synced. */
-export function checkText(bytes) {
-  if (bytes.length > MAX_BYTES) return { ok: false, reason: `larger than 1 MiB (${bytes.length} bytes)` };
+/** UTF-8 text without NUL bytes, of any size (a file with conflict markers may grow past the server's limit). */
+function decodeText(bytes) {
   if (bytes.includes(0)) return { ok: false, reason: 'binary (contains NUL bytes)' };
   try {
     // ignoreBOM keeps a byte-order mark in the text, so the server hashes exactly the bytes of the file.
@@ -132,6 +131,12 @@ export function checkText(bytes) {
   } catch {
     return { ok: false, reason: 'not valid UTF-8' };
   }
+}
+
+/** Only UTF-8 text up to 1 MiB without NUL bytes is synced. */
+export function checkText(bytes) {
+  if (bytes.length > MAX_BYTES) return { ok: false, reason: `larger than 1 MiB (${bytes.length} bytes)` };
+  return decodeText(bytes);
 }
 
 /** Options that take a value, as `--name value` or `--name=value`. */
@@ -369,21 +374,93 @@ function openRepo() {
   return repo;
 }
 
-/** Base hashes of this clone (per worktree), kept in the git directory so they are never committed. */
+const TOKEN = /^[0-9a-f]{16}$/;
+
+/** The conflicts recorded in a sync state, without entries this command could not have written. */
+function readUnresolved(value) {
+  const unresolved = Object.create(null);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return unresolved;
+  for (const [path, u] of Object.entries(value)) {
+    if (isSafeRelPath(path) && u && typeof u === 'object' && typeof u.token === 'string' && TOKEN.test(u.token)) {
+      unresolved[path] = { token: u.token, serverSha: u.serverSha ?? null, backup: u.backup ?? null, at: u.at ?? null };
+    }
+  }
+  return unresolved;
+}
+
+/**
+ * Base hashes of this clone (per worktree), kept in the git directory so they are never committed, and the conflicts
+ * whose two versions pull put in a file and nobody has merged yet (version 2; version 1 had no conflicts).
+ */
 function loadSyncState(repo) {
   const file = join(repo.gitDir, 'tabula-sync.json');
   try {
     const s = JSON.parse(readFileSync(file, 'utf8'));
-    if (s.project === repo.config.project && s.files && typeof s.files === 'object') return { file, files: s.files };
+    if (s.project === repo.config.project && s.files && typeof s.files === 'object') {
+      return { file, files: s.files, unresolved: readUnresolved(s.unresolved) };
+    }
   } catch {
     // first run, or unreadable: start without bases
   }
-  return { file, files: {} };
+  return { file, files: {}, unresolved: Object.create(null) };
 }
 
+/** Through a temporary file and a rename: the hook's hard exit must never leave half a sync state. */
 function saveSyncState(repo, state) {
-  writeFileSync(state.file, `${JSON.stringify({ version: 1, project: repo.config.project, files: state.files }, null, 2)}\n`);
+  const data = { version: 2, project: repo.config.project, files: state.files, unresolved: state.unresolved };
+  const text = `${JSON.stringify(data, null, 2)}\n`;
+  const tmp = `${state.file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, state.file);
+  } catch {
+    // A rename Windows refuses for a moment (another process reads the file): write it in place.
+    rmSync(tmp, { force: true });
+    writeFileSync(state.file, text);
+  }
 }
+
+/**
+ * Keeps `bytes`, the local copy of `path` about to be replaced, in <git-dir>/tabula-backup/<stamp>/<path>: outside the
+ * working tree, so it is never synced or committed. A folder already holding that path gets a -2, -3… suffix. Returns
+ * the backup's path from the repository root (POSIX), or its absolute path when the git directory lies outside the
+ * root (a linked worktree).
+ */
+export function backupLocal(repo, path, bytes, now = new Date()) {
+  const stamp = backupStamp(now);
+  const parts = path.split('/');
+  let abs;
+  for (let n = 1; ; n++) {
+    abs = join(repo.gitDir, 'tabula-backup', n === 1 ? stamp : `${stamp}-${n}`, ...parts);
+    if (!existsSync(abs)) break;
+  }
+  try {
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, bytes, { flag: 'wx' });
+  } catch (e) {
+    throw new CliError(`backing up ${path}: ${describeFsError(e, abs)}`);
+  }
+  const rel = relative(repo.root, abs);
+  return rel.startsWith('..') || isAbsolute(rel) ? abs : rel.split(sep).join('/');
+}
+
+/**
+ * The recorded conflicts that still block a push, and why: 'markers' (a marker line of its token is left) or 'large'
+ * (merged, but over 1 MiB). Merged ones and files that are gone are not in it.
+ */
+function unresolvedNow(repo, state) {
+  const now = new Map();
+  for (const [path, u] of Object.entries(state.unresolved)) {
+    const bytes = readLocal(repo.root, path);
+    if (!bytes) continue;
+    if (hasConflictMarker(bytes.toString('utf8'), u.token)) now.set(path, 'markers');
+    else if (bytes.length > MAX_BYTES) now.set(path, 'large');
+  }
+  return now;
+}
+
+/** A path as the hook may print it; anything else is "a file" (the hook's lines go into the agent's context). */
+const hookPath = (path) => (/^[A-Za-z0-9._/-]+$/.test(path) ? path : 'a file');
 
 function readLocal(root, path) {
   try {
@@ -788,6 +865,7 @@ function scan(repo, state, server, { candidates }) {
 }
 
 const LABELS = {
+  unresolved: 'unresolved',
   new: 'new',
   changed: 'changed locally',
   'newer-on-server': 'newer on server',
@@ -796,26 +874,57 @@ const LABELS = {
   'deleted-on-server': 'deleted on server',
 };
 
+const LARGE_NOTE = ' (larger than 1 MiB)';
+
 async function status(repo, api, conn) {
   const state = loadSyncState(repo);
+  const open = unresolvedNow(repo, state);
   const server = await serverFiles(api, repo);
-  const { entries, issues, unmatched } = scan(repo, state, server, { candidates: true });
+  const scanned = scan(repo, state, server, { candidates: true });
+  const { entries, unmatched } = scanned;
+  const issues = scanned.issues.filter((i) => !open.has(i.path));
   out(`Tabula project ${repo.config.project} at ${conn.url}`);
-  const shown = entries.filter((e) => LABELS[e.status]);
-  for (const e of shown) out(`  ${LABELS[e.status].padEnd(18)}${e.path}`);
+  const shown = entries.filter((e) => !open.has(e.path) && LABELS[e.status]).map((e) => ({ path: e.path, label: LABELS[e.status], note: '' }));
+  for (const [path, why] of open) shown.push({ path, label: LABELS.unresolved, note: why === 'large' ? LARGE_NOTE : '' });
+  shown.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (const e of shown) out(`  ${e.label.padEnd(18)}${e.path}${e.note}`);
   for (const i of issues) out(`  ${'skipped'.padEnd(18)}${i.path} (${i.reason})`);
   for (const p of unmatched) out(`  ${'not matched'.padEnd(18)}${p} (on server, not matched by sync)`);
   if (!shown.length && !issues.length) out(`  everything in sync (${entries.length} files)`);
-  return entries.some((e) => e.status === 'conflict') ? 2 : 0;
+  return open.size || entries.some((e) => !open.has(e.path) && e.status === 'conflict') ? 2 : 0;
 }
 
 /** More new files than this in one push get a warning first. */
 const LARGE_PUSH = 100;
+/** How many items gone from a state file push lists, and how long each may be. */
+const GONE_SHOWN = 20;
+const GONE_CHARS = 120;
+
+const clip = (text, max) => {
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
+};
+
+/** The server's copy of a state file about to be replaced, and its items the new copy drops; null when unreadable. */
+async function goneFromServer(api, repo, e) {
+  try {
+    const r = await api('GET', `${projectPath(repo)}/files/content?path=${encodeURIComponent(e.path)}`);
+    if (r.status !== 200 || typeof r.data?.content !== 'string') return null;
+    return { version: r.data.version, items: goneItems(r.data.content, e.text) };
+  } catch {
+    return null; // only information: never stops the push
+  }
+}
 
 async function push(repo, api, { force }) {
   const state = loadSyncState(repo);
+  const open = unresolvedNow(repo, state);
+  // Merged by hand (no marker left): an ordinary file again.
+  for (const path of Object.keys(state.unresolved)) if (!open.has(path)) delete state.unresolved[path];
   const server = await serverFiles(api, repo);
-  const { entries, issues } = scan(repo, state, server, { candidates: true });
+  const scanned = scan(repo, state, server, { candidates: true });
+  const { entries } = scanned;
+  const issues = scanned.issues.filter((i) => !open.has(i.path));
   for (const i of issues) err(`skip ${i.path}: ${i.reason}`);
   // A broad "sync" pattern can sweep in far more than intended; say so before it lands on the server.
   const fresh = entries.filter((e) => e.candidate && e.status === 'new').length;
@@ -823,12 +932,18 @@ async function push(repo, api, { force }) {
     err(`warning: about to upload ${fresh} new files to Tabula project ${repo.config.project}; if that is more than intended, narrow "sync" in .tabula.json (tabula status lists them) and remove the extra ones with tabula rm`);
   }
   const onServer = new Set(server.map((f) => f.path));
+  const serverMeta = new Map(server.map((f) => [f.path, f]));
   let pushed = 0;
   let conflicts = 0;
   let failed = 0;
   let behind = 0;
+  // Never pushed while a marker is left, not even with --force: the markers would land on every other computer.
+  for (const [path, why] of open) {
+    conflicts++;
+    err(why === 'large' ? `unresolved ${path}${LARGE_NOTE}` : `unresolved ${path}: merge the two versions between the tabula-conflict markers, then push`);
+  }
   for (const e of entries) {
-    if (!e.candidate) continue;
+    if (!e.candidate || open.has(e.path)) continue;
     if (e.status === 'in-sync') {
       state.files[e.path] = e.local;
       continue;
@@ -840,10 +955,11 @@ async function push(repo, api, { force }) {
     const overwrite = force && e.status === 'conflict';
     if (e.status === 'conflict' && !overwrite) {
       conflicts++;
-      err(`conflict ${e.path}: changed here and on the server — run tabula pull, merge by hand, then tabula push (or tabula push --force to keep yours)`);
+      err(`conflict ${e.path}: changed here and on the server — run tabula pull: both versions will be put in the file`);
       continue;
     }
     if (e.status !== 'new' && e.status !== 'changed' && !overwrite) continue;
+    const gone = e.status === 'changed' && e.server !== null && matchesAny(e.path, repo.config.state) ? await goneFromServer(api, repo, e) : null;
     const r = await api('PUT', `${projectPath(repo)}/files`, { path: e.path, content: e.text, base_sha256: e.base, force: overwrite });
     if (r.status === 409) {
       conflicts++;
@@ -860,6 +976,16 @@ async function push(repo, api, { force }) {
     onServer.add(e.path);
     pushed++;
     out(`pushed ${e.path}`);
+    if (gone?.items.length) {
+      out(`  gone since v${gone.version} (${gone.items.length}):`);
+      for (const item of gone.items.slice(0, GONE_SHOWN)) out(`  ${clip(item, GONE_CHARS)}`);
+      if (gone.items.length > GONE_SHOWN) out(`  … and ${gone.items.length - GONE_SHOWN} more (tabula history ${e.path} ${gone.version})`);
+    }
+    const replaced = serverMeta.get(e.path);
+    if (overwrite && replaced) {
+      out(`  the server's version ${replaced.version} (${replaced.updatedBy}) is kept in the history: tabula history ${e.path} ${replaced.version}`);
+    }
+    if (e.status === 'changed' && e.server === null) out(`  recreated ${e.path}, which was deleted on the server`);
   }
   // The server never reads .tabula.json: the CLI tells it which files form the project state.
   const statePaths = [...onServer].filter((p) => matchesAny(p, repo.config.state));
@@ -898,64 +1024,125 @@ export function pullFailure(error, { hook, deadline, now = Date.now() }) {
   return error?.refusal ? 'skip' : 'failed';
 }
 
+/** "YYYY-MM-DD HH:MM" in UTC of an ISO time from the server. */
+const utcMinute = (iso) => new Date(iso).toISOString().slice(0, 16).replace('T', ' ');
+
 /**
- * Downloads missing and newer files, state files first. One file that cannot be fetched or written is reported and
- * skipped; the rest still come. In hook mode the loop stops at the deadline and keeps what it restored.
+ * Puts both versions of a conflict in the file, between markers of a new token, after backing up the local copy.
+ * The order survives a hard exit at any point: the record goes in first (with the old base), then the markers, then
+ * the server's hash as the base. A record without markers is dropped by the next pull; markers without a record never
+ * happen, so a file with markers is never pushed. Returns { backup }, or { reason } when the local copy is no text.
+ */
+async function mergeConflict(repo, api, state, e) {
+  const local = readLocal(repo.root, e.path);
+  const decoded = local ? decodeText(local) : { ok: false, reason: 'missing locally' };
+  if (!decoded.ok) return { reason: decoded.reason };
+  const f = ok(await api('GET', `${projectPath(repo)}/files/content?path=${encodeURIComponent(e.path)}`), `reading ${e.path}`);
+  const serverSha = sha256(Buffer.from(f.content, 'utf8'));
+  const backup = backupLocal(repo, e.path, local);
+  const token = newToken();
+  state.unresolved[e.path] = { token, serverSha, backup, at: new Date().toISOString() };
+  saveSyncState(repo, state);
+  const text = conflictText({
+    local: decoded.text, server: f.content, token, machine: currentMachine().name, version: f.version, at: utcMinute(f.updatedAt), by: f.updatedBy,
+  });
+  try {
+    writeAtomic(repo, e.path, Buffer.from(text, 'utf8'));
+  } catch (error) {
+    delete state.unresolved[e.path];
+    saveSyncState(repo, state);
+    throw error;
+  }
+  state.files[e.path] = serverSha;
+  saveSyncState(repo, state);
+  return { backup };
+}
+
+/**
+ * Downloads missing and newer files, state files first, and puts both versions of a conflict in the file (with
+ * --force: backs up the local copy and takes the server's). One file that cannot be fetched or written is reported
+ * and skipped; the rest still come. In hook mode the loop stops at the deadline and keeps what it restored.
  */
 async function pull(repo, api, { force, hook }) {
   const state = loadSyncState(repo);
+  // A recorded conflict whose markers are gone was merged by hand: classified like any other file again.
+  const marked = new Set([...unresolvedNow(repo, state)].filter(([, why]) => why === 'markers').map(([path]) => path));
+  for (const path of Object.keys(state.unresolved)) if (!marked.has(path)) delete state.unresolved[path];
   const server = await serverFiles(api, repo);
   const { entries, issues } = scan(repo, state, server, { candidates: false });
   if (!hook) for (const i of issues) err(`skip ${i.path}: ${i.reason}`);
   const flaggedState = new Set(server.filter((f) => f.isState).map((f) => f.path));
   const isState = (e) => flaggedState.has(e.path) || matchesAny(e.path, repo.config.state);
   const todo = [];
-  let conflicts = 0;
+  const taken = new Set();
   for (const e of entries) {
     if (e.server === null) continue;
+    if (marked.has(e.path)) {
+      // Left alone until merged; --force takes the server's version whatever the file holds now.
+      if (force) {
+        todo.push({ ...e, kind: 'take' });
+        taken.add(e.path);
+      }
+      continue;
+    }
     if (e.status === 'in-sync') {
       state.files[e.path] = e.server;
       continue;
     }
-    if (e.status === 'missing-locally' || e.status === 'newer-on-server' || (force && e.status === 'conflict')) {
-      todo.push(e);
-      continue;
-    }
-    if (e.status === 'conflict') {
-      conflicts++;
-      if (!hook) err(`conflict ${e.path}: changed here and on the server — merge by hand, or tabula pull --force to take the server copy`);
+    if (e.status === 'missing-locally' || e.status === 'newer-on-server') todo.push({ ...e, kind: 'download' });
+    else if (e.status === 'conflict') todo.push({ ...e, kind: force ? 'take' : 'merge' });
+  }
+  if (!hook) {
+    for (const path of [...marked].filter((p) => !taken.has(p)).sort()) {
+      const { backup } = state.unresolved[path];
+      err(`unresolved ${path}: both versions are still in the file between tabula-conflict markers${backup ? ` (your copy is backed up in ${backup})` : ''}; merge them, then tabula push`);
     }
   }
   // State first: when the hook runs out of time, the handoff state is what the session needs most. The sort is stable,
   // so the rest stays in path order.
   todo.sort((a, b) => Number(isState(b)) - Number(isState(a)));
+  const downloads = todo.filter((e) => e.kind !== 'merge').length;
   let pulled = 0;
   let failed = 0;
-  let timedOut = false;
+  let unmerged = 0;
+  let left = [];
   for (const [index, e] of todo.entries()) {
     if (hook && Date.now() >= repo.deadline) {
-      timedOut = true;
+      left = todo.slice(index);
       break;
     }
     try {
+      if (e.kind === 'merge') {
+        const merged = await mergeConflict(repo, api, state, e);
+        if (merged.reason) {
+          unmerged++;
+          if (!hook) err(`conflict ${e.path}: not merged automatically (${merged.reason}); merge by hand, or tabula pull --force to take the server copy (yours is backed up first)`);
+        } else if (!hook) {
+          err(`conflict ${e.path}: both versions are now in the file between tabula-conflict markers (your copy is backed up in ${merged.backup}); merge them, then tabula push`);
+        }
+        continue;
+      }
       const f = ok(await api('GET', `${projectPath(repo)}/files/content?path=${encodeURIComponent(e.path)}`), `reading ${e.path}`);
       const bytes = Buffer.from(f.content, 'utf8');
+      const local = e.kind === 'take' ? readLocal(repo.root, e.path) : null;
+      const backup = local ? backupLocal(repo, e.path, local) : null;
       writeAtomic(repo, e.path, bytes);
       state.files[e.path] = sha256(bytes);
+      delete state.unresolved[e.path];
       pulled++;
-      if (!hook) out(`pulled ${e.path}`);
+      if (!hook) out(backup ? `pulled ${e.path} (your copy is backed up in ${backup})` : `pulled ${e.path}`);
     } catch (error) {
       const kind = pullFailure(error, { hook, deadline: repo.deadline });
       if (kind === 'deadline') {
-        timedOut = true; // the download was cut off by the deadline, not a failure of this file
+        left = todo.slice(index); // cut off by the deadline, not a failure of this file
         break;
       }
       const message = String(error?.message ?? error).split('\n')[0];
       if (kind === 'stop') {
         // Server gone or token rejected: every other file would fail the same way, after the same wait.
-        const left = todo.length - index;
-        failed += left;
-        if (!hook) err(`failed ${e.path}: ${message}; stopped, ${left} file${left === 1 ? '' : 's'} not pulled`);
+        const rest = todo.length - index;
+        failed += rest;
+        if (!hook) err(`failed ${e.path}: ${message}; stopped, ${rest} file${rest === 1 ? '' : 's'} not pulled`);
         break;
       }
       if (kind === 'skip') {
@@ -967,16 +1154,25 @@ async function pull(repo, api, { force, hook }) {
     }
   }
   saveSyncState(repo, state);
+  // Conflicts the deadline left for later are conflicts all the same.
+  unmerged += left.filter((e) => e.kind === 'merge').length;
+  const downloadsLeft = left.length - left.filter((e) => e.kind === 'merge').length;
+  const open = Object.keys(state.unresolved).sort();
+  const conflicts = open.length + unmerged;
   if (hook) {
     const from = `from Tabula project ${repo.config.project}`;
-    const restored = timedOut
-      ? `restored ${pulled} of ${todo.length} files ${from}; run tabula pull for the rest`
+    const restored = downloadsLeft
+      ? `restored ${pulled} of ${downloads} files ${from}; run tabula pull for the rest`
       : `restored ${pulled} file${pulled === 1 ? '' : 's'} ${from}`;
     const notes = [
       ...(failed ? [`${failed} could not be restored — run tabula pull`] : []),
-      ...(conflicts ? [`${conflicts} in conflict — run tabula status`] : []),
+      ...(unmerged ? [`${unmerged} in conflict — run tabula status`] : []),
     ];
-    if (pulled || timedOut || notes.length) out(`tabula: ${[restored, ...notes].join('; ')}`);
+    if (pulled || downloadsLeft || notes.length) out(`tabula: ${[restored, ...notes].join('; ')}`);
+    if (open.length) {
+      const more = open.length > 10 ? ` and ${open.length - 10} more` : '';
+      out(`tabula: unresolved conflict in ${open.slice(0, 10).map(hookPath).join(', ')}${more} (both versions are in the file; backups in .git/tabula-backup); merge before you write them`);
+    }
   } else {
     out(`tabula pull ${repo.config.project}: ${pulled} pulled, ${conflicts} conflicts${failed ? `, ${failed} failed` : ''}`);
   }

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { type AddressInfo, createServer, type Server, type Socket } from 'node:net';
 import { hostname, tmpdir } from 'node:os';
@@ -25,6 +25,7 @@ type CliModule = {
   hasConflictMarker(text: string, token: string): boolean;
   goneItems(before: string, after: string): string[];
   backupStamp(now: Date): string;
+  backupLocal(repo: { root: string; gitDir: string }, path: string, bytes: Uint8Array, now?: Date): string;
   pullFailure(error: unknown, o: { hook: boolean; deadline?: number; now?: number }): 'deadline' | 'stop' | 'skip' | 'failed';
   makeApi(
     conn: { url: string; oauth: { access_token: string; expires_at: number; refresh_token: string; client_id: string } },
@@ -266,5 +267,42 @@ describe('gone items', () => {
 describe('backup stamp', () => {
   it('is the UTC time down to milliseconds', () => {
     expect(cli.backupStamp(new Date('2026-01-02T03:04:05.006Z'))).toBe('20260102-030405-006');
+  });
+});
+
+describe('backupLocal', () => {
+  it('keeps the copy in the git directory under the stamp, adds -2 and -3 when taken, and names it from the root', () => {
+    const root = mkdtempSync(join(tmpdir(), 'tabula-bk-'));
+    try {
+      const repo = { root, gitDir: join(root, '.git') };
+      mkdirSync(repo.gitDir);
+      const now = new Date('2026-01-02T03:04:05.006Z');
+      const first = cli.backupLocal(repo, 'docs/handoff/a.md', Buffer.from('one'), now);
+      const second = cli.backupLocal(repo, 'docs/handoff/a.md', Buffer.from('two'), now);
+      const third = cli.backupLocal(repo, 'docs/handoff/a.md', Buffer.from('three'), now);
+      expect([first, second, third]).toEqual([
+        '.git/tabula-backup/20260102-030405-006/docs/handoff/a.md',
+        '.git/tabula-backup/20260102-030405-006-2/docs/handoff/a.md',
+        '.git/tabula-backup/20260102-030405-006-3/docs/handoff/a.md',
+      ]);
+      expect(readFileSync(join(root, ...second.split('/')), 'utf8')).toBe('two');
+      // Another file in the same second goes to the first folder.
+      expect(cli.backupLocal(repo, 'docs/b.md', Buffer.from('b'), now)).toBe('.git/tabula-backup/20260102-030405-006/docs/b.md');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('gives an absolute path when the git directory is outside the root (a linked worktree)', () => {
+    const base = mkdtempSync(join(tmpdir(), 'tabula-bkw-'));
+    try {
+      const repo = { root: join(base, 'wt'), gitDir: join(base, 'main', '.git', 'worktrees', 'wt') };
+      mkdirSync(repo.root);
+      const path = cli.backupLocal(repo, 'docs/a.md', Buffer.from('x'), new Date('2026-01-02T03:04:05.006Z'));
+      expect(path).toBe(join(repo.gitDir, 'tabula-backup', '20260102-030405-006', 'docs', 'a.md'));
+      expect(readFileSync(path, 'utf8')).toBe('x');
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

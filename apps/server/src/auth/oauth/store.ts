@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gt, isNull, lte, notExists, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, inArray, isNull, lte, notExists, or, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client.js';
 import { oauthAccessTokens, oauthClients, oauthCodes, oauthConnections, oauthPending, oauthRefreshTokens } from '../../db/schema.js';
 import { badRequest, conflict, isUniqueViolation, notFound } from '../../domain/errors.js';
@@ -96,6 +96,53 @@ export async function findConnection(q: Q, id: string): Promise<Connection | und
 export async function findLiveConnectionByName(q: Q, name: string): Promise<Connection | undefined> {
   const [row] = await q.select().from(oauthConnections).where(and(eq(oauthConnections.name, name), isNull(oauthConnections.revokedAt)));
   return row;
+}
+
+/**
+ * Whether nothing of a connection can be used any more: no unused code, no refresh token and no access token that is
+ * still valid. Such a connection only blocks its name (the app lost its tokens); a malformed id is dead.
+ */
+export async function isConnectionDead(q: Q, connectionId: string, now: Date): Promise<boolean> {
+  if (!isUuid(connectionId)) return true;
+  const one = { one: sql`1` };
+  const code = q.select(one).from(oauthCodes)
+    .where(and(eq(oauthCodes.connectionId, connectionId), isNull(oauthCodes.usedAt), gt(oauthCodes.expiresAt, now)));
+  const refresh = q.select(one).from(oauthRefreshTokens)
+    .where(and(eq(oauthRefreshTokens.connectionId, connectionId), isNull(oauthRefreshTokens.replacedAt), gt(oauthRefreshTokens.expiresAt, now)));
+  const access = q.select(one).from(oauthAccessTokens)
+    .where(and(eq(oauthAccessTokens.connectionId, connectionId), isNull(oauthAccessTokens.revokedAt), gt(oauthAccessTokens.expiresAt, now)));
+  const [row] = await q.execute<{ alive: boolean }>(sql`SELECT (EXISTS (${code}) OR EXISTS (${refresh}) OR EXISTS (${access})) AS alive`);
+  return !row!.alive;
+}
+
+/** The longest connection name (an agent label). */
+const MAX_NAME = 40;
+
+/** `base-n`, `base` shortened so the whole fits 40 characters and no separator stands before the number. */
+export function connectionNameVariant(base: string, n: number): string {
+  const suffix = `-${n}`;
+  const head = base.slice(0, MAX_NAME - suffix.length).replace(/[-._]+$/, '');
+  return `${head || 'app'}${suffix}`;
+}
+
+/** Variant numbers the consent page proposes, `base-2` to `base-99`. */
+const VARIANTS = Array.from({ length: 98 }, (_, i) => i + 2);
+
+/** Whether `name` is one of the variants of `base` the consent page proposes. */
+export const isConnectionNameVariant = (name: string, base: string): boolean => VARIANTS.some((n) => connectionNameVariant(base, n) === name);
+
+/**
+ * The first variant of `base` no unrevoked connection has (a dead one not revoked still holds its name), or `base`
+ * itself when every variant is taken. One query for exact names, so nothing in `base` acts as a pattern.
+ */
+export async function freeConnectionName(q: Q, base: string): Promise<string> {
+  const candidates = VARIANTS.map((n) => connectionNameVariant(base, n));
+  const rows = await q
+    .select({ name: oauthConnections.name })
+    .from(oauthConnections)
+    .where(and(inArray(oauthConnections.name, candidates), isNull(oauthConnections.revokedAt)));
+  const taken = new Set(rows.map((r) => r.name));
+  return candidates.find((c) => !taken.has(c)) ?? base;
 }
 
 /** Live connections, newest first, with what each client calls itself (unverified). */

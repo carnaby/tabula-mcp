@@ -14,7 +14,8 @@ const AUTHOR_CLASS: Record<AuthorKind, string | false> = { you: false, code: 't-
 function authorBase(source: Source, label?: string | null): { kind: AuthorKind; name: string; title: string } {
   const agent = source === 'agent' || (label !== undefined && label !== null && label !== 'human');
   if (!agent) return { kind: 'you', name: 'You', title: 'Written by you' };
-  const key = (label ?? '').trim().toLowerCase().replace(/[\s_.]+/g, '-');
+  // "claude-code-2" is Claude Code on another machine (the consent page proposes a free variant of a taken name).
+  const key = (label ?? '').trim().toLowerCase().replace(/[\s_.]+/g, '-').replace(/^(claude-code|claude-ai)-\d+$/, '$1');
   if (key === 'claude-code') return { kind: 'code', name: 'Claude Code', title: 'Written by Claude Code' };
   if (key === 'claude-ai') return { kind: 'ai', name: 'claude.ai', title: 'Written by claude.ai' };
   return label ? { kind: 'agent', name: label, title: `Written by agent ${label}` } : { kind: 'agent', name: 'Agent', title: 'Written by an agent' };

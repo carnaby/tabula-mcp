@@ -1,8 +1,8 @@
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import {
-  authenticateAccessToken, countClientsWithoutConnection, createClient, createConnection, createPending, findClient, findPending, insertCode,
-  issueTokenPair, listLiveConnections, renameConnection, revokeConnection, takePending,
+  authenticateAccessToken, countClientsWithoutConnection, createClient, createConnection, createPending, findClient, findPending,
+  freeConnectionName, insertCode, isConnectionDead, issueTokenPair, listLiveConnections, renameConnection, revokeConnection, takePending,
 } from '../../src/auth/oauth/store.js';
 import { hashSecret } from '../../src/auth/secrets.js';
 import { oauthAccessTokens, oauthCodes, oauthConnections, oauthRefreshTokens } from '../../src/db/schema.js';
@@ -112,6 +112,55 @@ describe('OAuth store', () => {
     await expect(renameConnection(db, a.id, 'two')).rejects.toMatchObject({ code: 'conflict' });
     await expect(renameConnection(db, a.id, 'Bad Name')).rejects.toMatchObject({ code: 'bad_request' });
     await expect(renameConnection(db, 'nope', 'x')).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('calls a connection dead only when no code, refresh token or access token of it can still be used', async () => {
+    const now = new Date();
+    const conn = await connect('dead-or-alive');
+    expect(await isConnectionDead(db, conn.id, now)).toBe(true);
+    // A code not exchanged yet: the app is connecting right now.
+    await insertCode(db, { connectionId: conn.id, redirectUri: CB, codeChallenge: 'c'.repeat(43), resource: 'mcp', scope: 'mcp', now });
+    expect(await isConnectionDead(db, conn.id, now)).toBe(false);
+    await db.update(oauthCodes).set({ expiresAt: now }).where(eq(oauthCodes.connectionId, conn.id));
+    expect(await isConnectionDead(db, conn.id, now)).toBe(true);
+    await issueTokenPair(db, conn, now);
+    expect(await isConnectionDead(db, conn.id, now)).toBe(false);
+    // Only the access token is left.
+    await db.update(oauthRefreshTokens).set({ expiresAt: now }).where(eq(oauthRefreshTokens.connectionId, conn.id));
+    expect(await isConnectionDead(db, conn.id, now)).toBe(false);
+    await db.update(oauthAccessTokens).set({ revokedAt: now }).where(eq(oauthAccessTokens.connectionId, conn.id));
+    expect(await isConnectionDead(db, conn.id, now)).toBe(true);
+    // A refresh token replaced by a newer one does not count; the newer one does.
+    await issueTokenPair(db, conn, now);
+    await db.update(oauthAccessTokens).set({ expiresAt: now }).where(eq(oauthAccessTokens.connectionId, conn.id));
+    expect(await isConnectionDead(db, conn.id, now)).toBe(false);
+    await db.update(oauthRefreshTokens).set({ replacedAt: now }).where(eq(oauthRefreshTokens.connectionId, conn.id));
+    expect(await isConnectionDead(db, conn.id, now)).toBe(true);
+    expect(await isConnectionDead(db, 'not-a-uuid', now)).toBe(true);
+  });
+
+  it('finds the first free variant of a name, within 40 characters and without a dash before the number', async () => {
+    expect(await freeConnectionName(db, 'claude-code')).toBe('claude-code-2');
+    await connect('claude-code-2');
+    const revoked = await connect('claude-code-3');
+    await revokeConnection(db, revoked.id, new Date());
+    // A revoked connection gives its name up; a live one keeps it.
+    expect(await freeConnectionName(db, 'claude-code')).toBe('claude-code-3');
+    // LIKE wildcards in the name match only themselves.
+    await connect('axb-2');
+    expect(await freeConnectionName(db, 'a_b')).toBe('a_b-2');
+    const long = `${'x'.repeat(37)}-yy`;
+    expect(long).toHaveLength(40);
+    expect(await freeConnectionName(db, long)).toBe(`${'x'.repeat(37)}-2`);
+    for (let n = 2; n <= 9; n++) await connect(`${'z'.repeat(40 - 2)}-${n}`);
+    const next = await freeConnectionName(db, 'z'.repeat(40));
+    expect(next).toBe(`${'z'.repeat(37)}-10`);
+    expect(next).toHaveLength(40);
+  });
+
+  it('returns the name itself when every variant up to -99 is taken', async () => {
+    for (let n = 2; n <= 99; n++) await connect(`busy-${n}`);
+    expect(await freeConnectionName(db, 'busy')).toBe('busy');
   });
 
   it('counts the clients nobody approved', async () => {

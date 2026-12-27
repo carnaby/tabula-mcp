@@ -10,8 +10,8 @@ import { renderConsent } from './consent-page.js';
 import { isS256Challenge, redirectMatches } from './crypto.js';
 import { OFFLINE_ACCESS } from './metadata.js';
 import {
-  createConnection, createPending, findClient, findLiveConnectionByName, findPending, insertCode, isUniqueViolation, type OAuthClient,
-  type Pending, PENDING_TTL_MS, revokeConnection, takePending,
+  createConnection, createPending, findClient, findLiveConnectionByName, findPending, freeConnectionName, insertCode, isConnectionDead,
+  isConnectionNameVariant, isUniqueViolation, type OAuthClient, type Pending, PENDING_TTL_MS, revokeConnection, takePending,
 } from './store.js';
 
 /*
@@ -113,13 +113,29 @@ const nameTakenText = (name: string, replace: boolean): string =>
 
 export async function registerAuthorize(app: FastifyInstance, ctx: AuthContext & { auth: AuthSettings }): Promise<void> {
   const { db, auth } = ctx;
-  /** The consent page for a request; `replace` undefined means the first view, where a taken name is offered ticked. */
-  const consent = async (p: Pending, client: OAuthClient | undefined, name: string, replace: boolean | undefined, error: string | null) => {
+  const view = (p: Pending, client: OAuthClient | undefined) => ({
+    pendingId: p.id, clientName: client?.clientName ?? null, redirectUri: p.redirectUri, resource: p.resource, scope: p.scope,
+  });
+  /** The consent page again after a refused decision: the name the owner sent, the box as the owner left it. */
+  const consent = async (p: Pending, client: OAuthClient | undefined, name: string, replace: boolean, error: string | null) => {
     const nameTaken = (await findLiveConnectionByName(db, name)) !== undefined;
-    return renderConsent({
-      pendingId: p.id, clientName: client?.clientName ?? null, redirectUri: p.redirectUri, resource: p.resource, scope: p.scope, name, nameTaken,
-      replace: replace ?? nameTaken, error,
-    });
+    return renderConsent({ ...view(p, client), name, nameTaken, replace, error });
+  };
+  /**
+   * The first view (spec §2). A taken proposal is offered ticked only when the connection holding it is dead (its app
+   * lost the tokens); one still in use, typically the same app on another machine, keeps working unless the owner ticks
+   * the offer: the field gets a free variant of the name.
+   */
+  const firstView = async (p: Pending, client: OAuthClient, now: Date) => {
+    const proposed = suggestConnectionName(client.clientName, p.redirectUri);
+    const base = { ...view(p, client), error: null };
+    const occupant = await findLiveConnectionByName(db, proposed);
+    if (!occupant) return renderConsent({ ...base, name: proposed, nameTaken: false, replace: false });
+    if (await isConnectionDead(db, occupant.id, now)) return renderConsent({ ...base, name: proposed, nameTaken: true, replace: true });
+    const free = await freeConnectionName(db, proposed);
+    // Every variant is taken: the owner types a name or ticks Replace.
+    if (free === proposed) return renderConsent({ ...base, name: proposed, nameTaken: true, replace: false });
+    return renderConsent({ ...base, name: free, nameTaken: false, occupied: { name: proposed, lastUsedAt: occupant.lastUsedAt }, replace: false });
   };
   const redirect = (reply: FastifyReply, location: string) => reply.header('cache-control', 'no-store').redirect(location, 302);
   const expired = (reply: FastifyReply) => sendPage(reply, 400, messagePage('Request expired', EXPIRED_TEXT));
@@ -137,7 +153,7 @@ export async function registerAuthorize(app: FastifyInstance, ctx: AuthContext &
       clientId: r.client.id, redirectUri: r.redirectUri, codeChallenge: r.codeChallenge, resource: r.resource, scope: r.scope, state: r.state,
       expiresAt: new Date(now.getTime() + PENDING_TTL_MS),
     });
-    return sendPage(reply, 200, await consent(pending, r.client, suggestConnectionName(r.client.clientName, r.redirectUri), undefined, null));
+    return sendPage(reply, 200, await firstView(pending, r.client, now));
   });
 
   await app.register(async (forms) => {
@@ -163,9 +179,16 @@ export async function registerAuthorize(app: FastifyInstance, ctx: AuthContext &
         if (!taken) return expired(reply);
         return redirect(reply, withParams(taken.redirectUri, { error: 'access_denied', state: taken.state, iss: auth.issuer }));
       }
-      const name = (form.get('name') ?? '').trim();
+      const typed = (form.get('name') ?? '').trim();
+      const boxed = form.get('replace') ?? '';
+      const suggested = form.get('suggested') ?? '';
+      // The offer of the first view, ticked: the box names a live connection, the field still holds the variant
+      // proposed for that name (or nothing), so the new connection takes the name and the occupant ends.
+      const takeOver = boxed !== '' && (typed === '' || typed === suggested) && isConnectionNameVariant(suggested, boxed)
+        && (await findLiveConnectionByName(db, boxed)) !== undefined;
+      const name = takeOver ? boxed : typed;
       // The box names the connection it replaces; a box ticked for another name than the one sent replaces nothing.
-      const replace = form.get('replace') === name;
+      const replace = takeOver || boxed === name;
       const client = await findClient(db, pending.clientId);
       const problem = connectionNameProblem(name);
       if (problem) return sendPage(reply, 400, await consent(pending, client, name, replace, problem));

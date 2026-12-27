@@ -22,8 +22,8 @@ export function useLoginServer(db: Db) {
   const server = useAuthServer(db);
 
   /**
-   * The browser's part: the owner, signed in, decides on the consent page as it is offered (the proposed name, Replace
-   * only when the page ticks it); the redirect reaches the CLI's loopback server.
+   * The browser's part: the owner, signed in, decides on the consent page as it is offered (the proposed name and the
+   * hidden fields, Replace only when the page ticks it); the redirect reaches the CLI's loopback server.
    */
   async function decideInBrowser(authorizeUrl: string, decision: 'allow' | 'deny') {
     const cookie = await signedInCookie(db);
@@ -34,10 +34,11 @@ export function useLoginServer(db: Db) {
     expect(name, 'the consent page proposes a connection name').toBeDefined();
     const box = /<input[^>]*name="replace"[^>]*>/.exec(html)?.[0];
     const replace = box && /\schecked[\s>]/.test(box) ? /value="([^"]*)"/.exec(box)?.[1] : undefined;
+    const suggested = /name="suggested" value="([^"]*)"/.exec(html)?.[1];
     const decided = await fetch(`${server.url}/oauth/authorize`, {
       method: 'POST', redirect: 'manual',
       headers: { cookie, origin: server.url, 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ pending: pendingOf(html), decision, name: name!, ...(replace !== undefined && { replace }) }),
+      body: new URLSearchParams({ pending: pendingOf(html), decision, name: name!, ...(suggested !== undefined && { suggested }), ...(replace !== undefined && { replace }) }),
     });
     expect(decided.status).toBe(302);
     await fetch(decided.headers.get('location')!);

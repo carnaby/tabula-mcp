@@ -17,10 +17,24 @@ export type ConsentView = {
   name: string;
   /** A live connection already has this name: offer to replace it. */
   nameTaken: boolean;
-  /** Whether that offer is ticked: on the first view, or as the owner left it when a decision was refused. */
+  /**
+   * The name proposed for the app is held by a connection still in use (another machine, most likely): `name` is a
+   * free variant of it, and replacing the occupant under its own name is offered as a choice instead.
+   */
+  occupied?: { name: string; lastUsedAt: Date | null };
+  /** Whether the offer is ticked: on the first view, or as the owner left it when a decision was refused. */
   replace: boolean;
   error: string | null;
 };
+
+/** When a connection was last used, as the consent page says it ("3 hours ago"). */
+export function lastUsedText(at: Date | null, now: Date): string {
+  if (at === null) return 'never';
+  const minutes = Math.floor((now.getTime() - at.getTime()) / 60_000);
+  if (minutes < 1) return 'just now';
+  const [n, unit] = minutes < 60 ? [minutes, 'minute'] : minutes < 24 * 60 ? [Math.floor(minutes / 60), 'hour'] : [Math.floor(minutes / (24 * 60)), 'day'];
+  return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+}
 
 /** What a connection to each resource can do, as the owner reads it before deciding. */
 const ACCESS: Record<ResourceKind, string> = {
@@ -39,10 +53,15 @@ export function renderConsent(v: ConsentView): string {
     : '';
   const access = ACCESS[v.resource];
   const reads = v.scope.split(' ').includes(INBOX_READ) ? `<p>${esc(INBOX_READ_TEXT)}</p>` : '';
-  const replace = v.nameTaken
-    // The box carries the name it offers to replace: a ticked box replaces only the connection it named.
-    ? `<label class="check"><input type="checkbox" name="replace" value="${esc(v.name)}"${v.replace ? ' checked' : ''}> Replace the connection “${esc(v.name)}” (it stops working at once)</label>`
-    : '';
+  // The box carries the name it offers to replace: a ticked box replaces only the connection it named.
+  const box = (name: string, text: string) =>
+    `<label class="check"><input type="checkbox" name="replace" value="${esc(name)}"${v.replace ? ' checked' : ''}> ${text}</label>`;
+  const replace = v.occupied
+    // `suggested` tells the server the field still holds the proposal, so a ticked box names the connection.
+    ? `<input type="hidden" name="suggested" value="${esc(v.name)}">${box(v.occupied.name, `Replace the connection “${esc(v.occupied.name)}” instead (last used ${esc(lastUsedText(v.occupied.lastUsedAt, new Date()))})`)}`
+    : v.nameTaken
+      ? box(v.name, `Replace the connection “${esc(v.name)}” (it stops working at once)`)
+      : '';
   const error = v.error ? `<p class="error" role="alert">${esc(v.error)}</p>` : '';
   return page(
     'Connect an app',

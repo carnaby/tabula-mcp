@@ -270,6 +270,27 @@ describe('login helpers', () => {
     }
   });
 
+  it('never follows a redirect with a token: revocation and the API refuse it', async () => {
+    const seen: string[] = [];
+    const server = createHttpServer((req, res) => {
+      seen.push(req.url ?? '');
+      if (req.url === '/elsewhere') return void res.end('{}');
+      res.writeHead(307, { location: '/elsewhere' }).end();
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await cli.endLogin({ revocation_endpoint: `${base}/oauth/revoke` }, base, { refresh_token: 'r', client_id: 'c' });
+      const oauth = { access_token: 'a', expires_at: Date.now() + 3600_000, refresh_token: 'r', client_id: 'c' };
+      await expect(cli.makeApi({ url: base, oauth })('GET', '/api/x')).rejects.toMatchObject({ unreachable: true });
+      expect(seen).toEqual(['/oauth/revoke', '/api/x']);
+    } finally {
+      spy.mockRestore();
+      server.close();
+    }
+  });
+
   it('a revocation that cannot reach the server leaves one line and no token', async () => {
     const gone = createHttpServer();
     await new Promise<void>((r) => gone.listen(0, '127.0.0.1', r));

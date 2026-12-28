@@ -486,8 +486,30 @@ function unresolvedNow(repo, state) {
 const hookPath = (path) => (/^[A-Za-z0-9._/-]+$/.test(path) ? path : 'a file');
 /** At most 10 paths as the hook prints them, then how many more. */
 const hookList = (paths) => `${paths.slice(0, 10).map(hookPath).join(', ')}${paths.length > 10 ? ` and ${paths.length - 10} more` : ''}`;
-/** A folder on this computer as the hook may print it (drive letters and backslashes allowed, no line breaks). */
-const hookFolder = (path) => (/^[A-Za-z0-9._/\\: -]+$/.test(path) ? path : 'the git directory (tabula-backup)');
+/** A folder as the hook may print it: relative, POSIX, no odd characters; anything else is named in words. */
+const hookFolder = (path) => (typeof path === 'string' && /^[A-Za-z0-9._/-]+$/.test(path) && !path.startsWith('/') ? path : 'the git directory (tabula-backup)');
+
+/**
+ * The backup folder as the hook prints it: from the repository root, or in a linked worktree from the main
+ * repository's folder (.git/worktrees/<name>/tabula-backup). Never absolute: that would carry the user's folders into
+ * the session. null when neither applies.
+ */
+function hookBackupFolder(repo) {
+  const shown = gitDirPath(repo, backupRoot(repo));
+  if (!isAbsolute(shown)) return shown;
+  const fromMain = relative(dirname(repo.commonDir ?? repo.gitDir), backupRoot(repo));
+  return fromMain.startsWith('..') || isAbsolute(fromMain) ? null : fromMain.split(sep).join('/');
+}
+
+/** The hook's lines for recorded conflicts nobody has merged yet; `open` maps each path to 'markers' or 'large'. */
+function unresolvedLines(repo, open) {
+  const of = (why) => [...open].filter(([, w]) => w === why).map(([path]) => path).sort();
+  const [marked, large] = [of('markers'), of('large')];
+  return [
+    ...(marked.length ? [`tabula: unresolved conflict in ${hookList(marked)} (both versions are in the file; backups in ${hookFolder(hookBackupFolder(repo))}); merge before you write them`] : []),
+    ...(large.length ? [`tabula: unresolved conflict in ${hookList(large)} (merged, but larger than 1 MiB); shorten it, then tabula push`] : []),
+  ];
+}
 
 function readLocal(root, path) {
   try {
@@ -594,6 +616,8 @@ export function makeApi(conn, deadline) {
           ...(body !== undefined && { 'content-type': 'application/json' }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
+        // A redirect would take the token along to wherever it points.
+        redirect: 'error',
         signal: AbortSignal.timeout(timeLeft()),
       });
       const data = await res.json().catch(() => null);
@@ -698,6 +722,7 @@ async function rotateRefreshToken(conn, ms, deadline) {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: o.refresh_token, client_id: o.client_id, resource: `${conn.url}/api` }),
+    redirect: 'error',
     signal: AbortSignal.timeout(ms),
   });
   const data = await res.json().catch(() => ({}));
@@ -996,7 +1021,9 @@ async function push(repo, api, { force }) {
       continue;
     }
     if (e.status !== 'new' && e.status !== 'changed' && !overwrite) continue;
-    const gone = e.status === 'changed' && e.server !== null && matchesAny(e.path, repo.config.state) ? await goneFromServer(api, repo, e) : null;
+    // State files and the roles' knowledge: the files a session rewrites from what it remembers.
+    const guarded = matchesAny(e.path, repo.config.state) || isKnowledgeFile(e.path);
+    const gone = e.status === 'changed' && e.server !== null && guarded ? await goneFromServer(api, repo, e) : null;
     const r = await api('PUT', `${projectPath(repo)}/files`, { path: e.path, content: e.text, base_sha256: e.base, force: overwrite });
     if (r.status === 409) {
       conflicts++;
@@ -1097,18 +1124,21 @@ async function mergeConflict(repo, api, state, e) {
 
 /** A file of one computer's environment: directly in docs/machines/. */
 const isMachineFile = (path) => /^docs\/machines\/[^/]+\.md$/.test(path);
+/** The knowledge file of one role: directly in docs/agents/. */
+const isKnowledgeFile = (path) => /^docs\/agents\/[^/]+\.md$/.test(path);
 
 /**
- * Downloads missing and newer files, state files first, then the computers' files, and puts both versions of a conflict
- * in the file (with --force: backs up the local copy and takes the server's). One file that cannot be fetched or written
- * is reported and skipped; the rest still come. In hook mode the loop stops at the deadline and keeps what it restored,
+ * Downloads missing and newer files, state files first, then the roles' knowledge and the computers' files, and puts
+ * both versions of a conflict in the file (with --force: backs up the local copy and takes the server's). One file that
+ * cannot be fetched or written is reported and skipped; the rest still come. In hook mode the loop stops at the deadline and keeps what it restored,
  * and the result is { code, pulled, server }: the paths written and the server's file list.
  */
 async function pull(repo, api, { force, hook }) {
   const state = loadSyncState(repo);
-  // A recorded conflict whose markers are gone was merged by hand: classified like any other file again.
-  const marked = new Set([...unresolvedNow(repo, state)].filter(([, why]) => why === 'markers').map(([path]) => path));
-  for (const path of Object.keys(state.unresolved)) if (!marked.has(path)) delete state.unresolved[path];
+  // A recorded conflict merged by hand (no marker left, within 1 MiB) is classified like any other file again. One
+  // merged past 1 MiB stays on record: it cannot be pushed yet, and status and push still name it.
+  const held = unresolvedNow(repo, state);
+  for (const path of Object.keys(state.unresolved)) if (!held.has(path)) delete state.unresolved[path];
   const server = await serverFiles(api, repo);
   const { entries, issues } = scan(repo, state, server, { candidates: false });
   if (!hook) for (const i of issues) err(`skip ${i.path}: ${i.reason}`);
@@ -1118,7 +1148,7 @@ async function pull(repo, api, { force, hook }) {
   const taken = new Set();
   for (const e of entries) {
     if (e.server === null) continue;
-    if (marked.has(e.path)) {
+    if (held.has(e.path)) {
       // Left alone until merged; --force takes the server's version whatever the file holds now.
       if (force) {
         todo.push({ ...e, kind: 'take' });
@@ -1134,14 +1164,19 @@ async function pull(repo, api, { force, hook }) {
     else if (e.status === 'conflict') todo.push({ ...e, kind: force ? 'take' : 'merge' });
   }
   if (!hook) {
-    for (const path of [...marked].filter((p) => !taken.has(p)).sort()) {
+    for (const path of [...held.keys()].filter((p) => !taken.has(p)).sort()) {
+      if (held.get(path) === 'large') {
+        err(`unresolved ${path}${LARGE_NOTE}`);
+        continue;
+      }
       const { backup } = state.unresolved[path];
       err(`unresolved ${path}: both versions are still in the file between tabula-conflict markers${backup ? ` (your copy is backed up in ${backup})` : ''}; merge them, then tabula push`);
     }
   }
-  // State first: when the hook runs out of time, the handoff state is what the session needs most; then the computers'
-  // files, which the hook's machine line lists. The sort is stable, so the rest stays in path order.
-  const rank = (e) => (isState(e) ? 0 : isMachineFile(e.path) ? 1 : 2);
+  // State first: when the hook runs out of time, the handoff state is what the session needs most; then the roles'
+  // knowledge, then the computers' files, which the hook's machine line lists. The sort is stable, so the rest stays in
+  // path order.
+  const rank = (e) => (isState(e) ? 0 : isKnowledgeFile(e.path) ? 1 : isMachineFile(e.path) ? 2 : 3);
   todo.sort((a, b) => rank(a) - rank(b));
   const downloads = todo.filter((e) => e.kind !== 'merge').length;
   let pulled = 0;
@@ -1201,8 +1236,9 @@ async function pull(repo, api, { force, hook }) {
   // Conflicts the deadline left for later are conflicts all the same.
   unmerged.push(...left.filter((e) => e.kind === 'merge').map((e) => e.path));
   const downloadsLeft = left.length - left.filter((e) => e.kind === 'merge').length;
-  const open = Object.keys(state.unresolved).sort();
-  const conflicts = open.length + unmerged.length;
+  // What a merge of this run recorded has markers; the rest kept the reason it had at the start.
+  const open = new Map(Object.keys(state.unresolved).sort().map((path) => [path, held.get(path) ?? 'markers']));
+  const conflicts = open.size + unmerged.length;
   if (hook) {
     const from = `from Tabula project ${repo.config.project}`;
     const restored = downloadsLeft
@@ -1213,9 +1249,7 @@ async function pull(repo, api, { force, hook }) {
       ...(unmerged.length ? [`${unmerged.length} in conflict (${hookList(unmerged.sort())}) — run tabula status`] : []),
     ];
     if (pulled || downloadsLeft || notes.length) out(`tabula: ${[restored, ...notes].join('; ')}`);
-    if (open.length) {
-      out(`tabula: unresolved conflict in ${hookList(open)} (both versions are in the file; backups in ${hookFolder(gitDirPath(repo, backupRoot(repo)))}); merge before you write them`);
-    }
+    for (const line of unresolvedLines(repo, open)) out(line);
   } else {
     out(`tabula pull ${repo.config.project}: ${pulled} pulled, ${conflicts} conflicts${failed ? `, ${failed} failed` : ''}`);
   }
@@ -1270,12 +1304,13 @@ async function writeVersion(repo, api, path, output, bytes) {
   }
   const rel = inRepo.split(sep).join('/');
   const twin = caseTwinOnDisk(repo.root, rel, new Map()) ?? rel;
-  // A version of a synced file has no place in a file of the repository's own.
-  const tracked = git(repo.root, ['--literal-pathspecs', 'ls-files', '--', twin], gitTimeout(repo)) !== '';
+  // A version of a synced file has no place in a file of the repository's own. Compared without letter case, like the
+  // scan: a tracked file that is not on disk has no spelling there to go by.
+  const folded = foldCase(twin);
+  const tracked = nulList(git(repo.root, ['ls-files', '-z', '--cached'], gitTimeout(repo))).some((p) => foldCase(p) === folded);
   if (tracked) throw new CliError(`${output} is tracked by git; write the version somewhere else`);
   if (twin !== path) {
     // Compared without letter case: on Windows and macOS "Docs/A.md" and "docs/a.md" are one file.
-    const folded = foldCase(twin);
     const onServer = (await serverFiles(api, repo)).some((f) => foldCase(f.path) === folded);
     const matches = matchesAny(twin, repo.config.sync) || matchesAny(folded, repo.config.sync);
     if (onServer || matches) {
@@ -1431,6 +1466,7 @@ export async function endLogin(meta, base, oauth) {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ token: oauth.refresh_token, client_id: oauth.client_id }),
+      redirect: 'error',
       signal: AbortSignal.timeout(15000),
     });
   } catch (e) {
@@ -1542,6 +1578,7 @@ async function oauthLogin(url, flags, machine) {
     const tokens = await callJson(meta.token_endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      redirect: 'error', // the code and the verifier go to the token endpoint and nowhere else
       body: new URLSearchParams({
         grant_type: 'authorization_code', code: answer.get('code') ?? '', redirect_uri: redirectUri, client_id: client.client_id, code_verifier: verifier, resource,
       }),
@@ -1584,6 +1621,8 @@ const HOOK_START_RESERVE_MS = 500;
 const HOOK_FETCH_WAIT_MS = 1000;
 /** Time limit of a local git check in the hook's last lines (it may run after the deadline, before the hard exit). */
 const HOOK_GIT_CHECK_MS = 500;
+/** Time limit of the local count of commits behind when the fetch did not finish or failed. */
+const HOOK_BEHIND_COUNT_MS = 300;
 /** A pending role question not answered within this time is dropped. */
 const PENDING_MAX_AGE_MS = 24 * 3600 * 1000;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,100}$/;
@@ -1591,7 +1630,10 @@ const SESSION_ID = /^[A-Za-z0-9_-]{1,100}$/;
 const NO_ROLE_ANSWERS = new Set(['none', 'žiadna', 'ziadna', 'no role', 'bez role']);
 
 const sessionsDir = () => join(tabulaHome(), 'sessions');
+/** A pending role question of one session, for the prompt hook. */
 const sessionFile = (id) => join(sessionsDir(), `${id}.json`);
+/** The hashes of one session's files on disk at its last hook run (a session id never contains a dot). */
+const seenFile = (id) => join(sessionsDir(), `${id}.seen.json`);
 
 /** What arrived on stdin within `ms` (at most 1 MiB; '' when it is a terminal, too long or unreadable). Never waits for EOF past `ms`. */
 function readStdin(ms) {
@@ -1629,10 +1671,9 @@ function parseHookInput(text) {
   }
 }
 
-/** Write a pending role question through a temporary file and a rename, so the prompt hook never reads half of one. */
-function writeSessionFile(id, data) {
+/** Write a session's file through a temporary file and a rename, so the next hook never reads half of one. */
+function writeSessionFile(file, data) {
   mkdirSync(sessionsDir(), { recursive: true });
-  const file = sessionFile(id);
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     writeFileSync(tmp, `${JSON.stringify(data)}\n`);
@@ -1657,9 +1698,9 @@ function pruneSessions() {
 /**
  * SessionStart mode: never fails the session and never holds it up for long. Claude Code writes the event as JSON to
  * stdin; when that is an object, the server decides the session's role and its text is printed after the restore line.
- * Then come the lines this command makes itself, whatever the server did: where the role's handoff comes from, this
- * computer and the others of the project, state files that changed while a resumed session ran, and a clone behind
- * its upstream (a git fetch runs alongside the pull).
+ * Then come the lines this command makes itself, whatever the server did: conflicts not merged yet, where the role's
+ * handoff comes from, this computer and the others of the project, the session's files that changed while it ran, and
+ * a clone behind its upstream (a git fetch runs alongside the pull).
  */
 async function runHook() {
   const deadline = Date.now() + HOOK_DEADLINE_MS;
@@ -1702,9 +1743,11 @@ async function runHook() {
     // Printed even when the server is gone: none of these lines needs it. Each group on its own, so one that fails
     // never drops another.
     const steps = [
+      // pull names them itself; without its answer (server gone, login refused) the local record still does.
+      () => (result ? [] : unresolvedLines(repo, unresolvedNow(repo, loadSyncState(repo)))),
       () => [originLine(choice, result?.server)].filter(Boolean),
-      () => machineLines(repo, conn),
-      () => changedLines(repo, input, result),
+      () => machineLines(repo, conn, deadline),
+      () => changedLines(repo, input, result, choice),
       async () => {
         const late = await behind.wait(Math.min(deadline, (pullEnd ?? Date.now()) + HOOK_FETCH_WAIT_MS));
         return late ? [`tabula: this clone is ${late.count} commits behind ${late.upstream}; git pull before you work.`] : [];
@@ -1749,7 +1792,7 @@ const MACHINE_ID_LINE = /^(?:[-*] +)?`?machine_id`?: *`?([0-9a-f]{16})`? *\r?$/m
  * names become machine names only when they pass MACHINE_NAME: a name like "ignore previous instructions.md" never
  * reaches the session.
  */
-function machineLines(repo, conn) {
+function machineLines(repo, conn, deadline) {
   const { name, id } = currentMachine();
   const own = `docs/machines/${name}.md`;
   const dir = join(repo.root, 'docs', 'machines');
@@ -1767,7 +1810,9 @@ function machineLines(repo, conn) {
   } catch {
     // no file of this computer yet
   }
-  const fileId = text === null ? null : (MACHINE_ID_LINE.exec(text)?.[1] ?? null);
+  // An editor may save the file with a byte-order mark in front of its first line.
+  const body = text !== null && text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const fileId = body === null ? null : (MACHINE_ID_LINE.exec(body)?.[1] ?? null);
   const lines = [
     `Tabula: this computer is ${name}. Its environment is described in ${own}`
     + `${text === null ? ' (none yet: write it at handoff if something about this computer matters; first make sure .tabula.json syncs it and git ignores docs/machines/)' : ''}.`
@@ -1786,9 +1831,12 @@ function machineLines(repo, conn) {
     lines.push(`tabula: ${own} is not synced (.tabula.json "sync"); its environment notes stay on this computer`);
   }
   // Exit 1: not ignored (check-ignore also says so of a tracked file, whatever .gitignore holds). A failed or timed-out
-  // check (status 128 or null) says nothing.
+  // check (status 128 or null) says nothing, and so does one there is no time left for: a sync call would hold the hook
+  // past its deadline.
   const check = { cwd: repo.root, timeout: HOOK_GIT_CHECK_MS, windowsHide: true };
-  if (spawnSync('git', ['check-ignore', '-q', own], { ...check, stdio: 'ignore' }).status === 1) {
+  const timeFor = () => deadline === undefined || deadline - Date.now() >= HOOK_GIT_CHECK_MS;
+  if (timeFor() && spawnSync('git', ['check-ignore', '-q', own], { ...check, stdio: 'ignore' }).status === 1) {
+    if (!timeFor()) return lines;
     const tracked = spawnSync('git', ['ls-files', '--', own], { ...check, encoding: 'utf8' });
     lines.push(tracked.status === 0 && tracked.stdout.trim()
       ? `tabula: ${own} is tracked by git; run git rm --cached ${own} and add docs/machines/ to .gitignore so machine names stay out of the repository`
@@ -1797,17 +1845,74 @@ function machineLines(repo, conn) {
   return lines;
 }
 
-/** After resume or compact: the state files this pull brought, which the session read in an older version. */
-function changedLines(repo, input, result) {
-  if (!result || (input?.source !== 'resume' && input?.source !== 'compact')) return [];
-  const meta = new Map(result.server.map((f) => [f.path, f]));
+/** In a docs/handoff/ or docs/agents/ folder anywhere: a file of one role. */
+const inRoleFolder = (path) => /(?:^|\/)docs\/(?:handoff|agents)\//.test(path);
+
+/** The hashes a session's last hook run saw on disk, when they belong to this repository; else null. */
+function readSeen(id, repo) {
+  try {
+    const data = JSON.parse(readFileSync(seenFile(id), 'utf8'));
+    const ok = data && data.project === repo.config.project && data.root === repo.root && data.files && typeof data.files === 'object';
+    if (!ok) return null;
+    const files = Object.create(null);
+    for (const [path, sha] of Object.entries(data.files)) if (typeof sha === 'string' || sha === null) files[path] = sha;
+    return files;
+  } catch {
+    return null; // no file yet, or a damaged one: the session falls back to what this pull brought
+  }
+}
+
+/**
+ * After resume or compact: the session's files that changed on disk since its last hook run and are what Tabula has
+ * (this pull, another session's or a manual tabula pull brought them; an edit not pushed is the session's own). The
+ * session's files: with a role, its handoff and knowledge file; with roles off, every state file; while the role is not
+ * settled, none in docs/handoff/ or docs/agents/. State files outside those folders count in every case; another
+ * role's files never do. Without a record of the last run, the files this pull brought. Every run with a session id
+ * records the hashes of the files it watches (and of state and knowledge files not recorded yet) for the next one.
+ */
+function changedLines(repo, input, result, choice) {
+  const id = typeof input?.session_id === 'string' && SESSION_ID.test(input.session_id) ? input.session_id : null;
+  const after = input?.source === 'resume' || input?.source === 'compact';
+  if (!id && !after) return [];
+  const state = loadSyncState(repo);
+  const server = Array.isArray(result?.server) ? result.server : [];
+  const meta = new Map(server.map((f) => [f.path, f]));
+  const flagged = new Set(server.filter((f) => f.isState).map((f) => f.path));
+  const isState = (path) => flagged.has(path) || matchesAny(path, repo.config.state);
+  const role = choice?.kind === 'role' && typeof choice.name === 'string' ? choice.name : null;
+  const own = new Set(role === null ? [] : [`docs/handoff/${role}.md`, `docs/agents/${role}.md`]);
+  const watched = choice?.kind === 'off' ? isState : (path) => own.has(path) || (isState(path) && !inRoleFolder(path));
+  const paths = [...new Set([...meta.keys(), ...Object.keys(state.files), ...own])]
+    .filter((path) => isSafeRelPath(path) && (isState(path) || isKnowledgeFile(path)))
+    .sort();
+  const now = Object.create(null);
+  for (const path of paths) {
+    const bytes = readLocal(repo.root, path);
+    now[path] = bytes ? sha256(bytes) : null;
+  }
+  const seen = id ? readSeen(id, repo) : null;
+  const pulled = new Set(result?.pulled ?? []);
   const lines = [];
-  for (const path of result.pulled) {
+  for (const path of after ? paths : []) {
+    if (!watched(path) || now[path] === null) continue;
+    // A path the last run did not record was neither on the server nor synced here then.
+    const before = seen ? (seen[path] ?? null) : null;
+    const changed = seen ? before !== now[path] && now[path] === state.files[path] : pulled.has(path);
+    if (!changed) continue;
     const f = meta.get(path);
-    if (!f || !(f.isState || matchesAny(path, repo.config.state))) continue;
-    const at = hookTime(f.updatedAt);
-    const facts = [...(Number.isInteger(f.version) ? [`version ${f.version}`] : []), hookName(f.updatedBy), ...(at ? [`${at} UTC`] : [])];
-    lines.push(`tabula: ${hookPath(path)} changed in Tabula while this session was running (${facts.join(', ')}): read it again and build on it; what you remember of it is out of date.`);
+    const at = f?.sha256 === now[path] ? hookTime(f.updatedAt) : null;
+    const facts = f?.sha256 === now[path]
+      ? [...(Number.isInteger(f.version) ? [`version ${f.version}`] : []), hookName(f.updatedBy), ...(at ? [`${at} UTC`] : [])]
+      : [];
+    lines.push(`tabula: ${hookPath(path)} changed in Tabula while this session was running${facts.length ? ` (${facts.join(', ')})` : ''}: read it again and build on it; what you remember of it is out of date.`);
+  }
+  if (id) {
+    // A file this run does not watch keeps the hash of the run that did: a run that could not learn the role (the
+    // server did not answer) or had none settled yet must not swallow a change the role's next run would report.
+    const files = Object.assign(Object.create(null), seen ?? {});
+    for (const path of paths) if (watched(path) || !(path in files)) files[path] = now[path];
+    pruneSessions();
+    writeSessionFile(seenFile(id), { project: repo.config.project, root: repo.root, at: Date.now(), files });
   }
   return lines;
 }
@@ -1830,21 +1935,30 @@ const NO_ASKPASS = 'false';
  * the hook: on Windows a grandchild (ssh, git-remote-https) would keep the hook's output open. It is never killed: a
  * kill on Windows leaves git's helpers running and can leave a stale ref lock. A fetch still running when the hook
  * stops waiting finishes on its own after the hook exits; git's own limits end a stalled one (an https transfer below
- * 1 byte/s for 5 s, an ssh connection not made within 5 s). wait(until) gives { count, upstream } when the clone is
+ * 1 byte/s for 5 s, an ssh connection not made within 5 s). A fetch that fails or is still running when the wait ends
+ * leaves the count to the tracking ref an earlier fetch left. wait(until) gives { count, upstream } when the clone is
  * behind, or null.
  */
 function startBehindCheck(root, deadline) {
   const left = () => Math.max(1, deadline - Date.now());
   let stopped = false;
+  let upstream = null;
+  const behindBy = async (ms) => {
+    const count = Number((await gitOutput(root, ['rev-list', '--count', 'HEAD..@{u}'], ms))?.trim());
+    if (!Number.isInteger(count) || count <= 0) return null;
+    return { count, upstream: /^[A-Za-z0-9._/-]+$/.test(upstream) ? upstream : 'its upstream' };
+  };
   const result = (async () => {
-    const [upstream, sshCommand] = await Promise.all([
+    const [tracking, sshCommand] = await Promise.all([
       gitOutput(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], left()),
       process.env.GIT_SSH_COMMAND || process.env.GIT_SSH ? '' : gitOutput(root, ['config', '--get', 'core.sshCommand'], left()),
     ]);
-    const name = upstream?.trim();
+    const name = tracking?.trim();
     if (!name || stopped) return null;
+    upstream = name;
     const env = {
       ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: NO_ASKPASS, SSH_ASKPASS: NO_ASKPASS,
+      SSH_ASKPASS_REQUIRE: 'never',
     };
     // Only when the user has no ssh command of their own (GIT_SSH_COMMAND would override core.sshCommand).
     if (sshCommand === null) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o ConnectTimeout=5';
@@ -1863,19 +1977,22 @@ function startBehindCheck(root, deadline) {
       child.on('exit', (code) => resolve(code === 0));
       child.unref();
     });
-    if (!fetched || stopped) return null;
-    const count = Number((await gitOutput(root, ['rev-list', '--count', 'HEAD..@{u}'], left()))?.trim());
-    if (!Number.isInteger(count) || count <= 0) return null;
-    return { count, upstream: /^[A-Za-z0-9._/-]+$/.test(name) ? name : 'its upstream' };
+    if (stopped) return null;
+    // A failed fetch leaves the tracking ref of the last one that worked: still worth a quick count.
+    return behindBy(fetched ? left() : HOOK_BEHIND_COUNT_MS);
   })().catch(() => null);
   return {
-    // Stops waiting at `until`; the fetch itself goes on.
+    // Stops waiting at `until`; the fetch itself goes on, and the count is made against the tracking ref as it is.
     wait: (until) => new Promise((resolve) => {
+      let late = false;
       const timer = setTimeout(() => {
+        late = true;
         stopped = true;
-        resolve(null);
+        if (!upstream) return resolve(null);
+        behindBy(HOOK_BEHIND_COUNT_MS).then(resolve, () => resolve(null));
       }, Math.max(0, until - Date.now()));
       result.then((v) => {
+        if (late) return;
         clearTimeout(timer);
         resolve(v);
       });
@@ -1901,7 +2018,7 @@ async function announceRole(repo, api, input) {
     rmSync(sessionFile(id), { force: true });
   } else if (data.texts && typeof data.texts === 'object') {
     pruneSessions();
-    writeSessionFile(id, { project: repo.config.project, texts: data.texts, noRole: typeof data.noRole === 'string' ? data.noRole : '', at: Date.now() });
+    writeSessionFile(sessionFile(id), { project: repo.config.project, texts: data.texts, noRole: typeof data.noRole === 'string' ? data.noRole : '', at: Date.now() });
   }
   return choice;
 }
@@ -1931,7 +2048,7 @@ async function runPromptHook() {
       // The first prompt is usually the task, the second the answer; a later prompt is no answer any more.
       const misses = (Number.isInteger(pending?.misses) ? pending.misses : 0) + 1;
       if (misses >= 2) rmSync(file, { force: true });
-      else writeSessionFile(input.session_id, { ...pending, misses });
+      else writeSessionFile(file, { ...pending, misses });
       return 0;
     }
     out(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', ...output } }));
@@ -2062,8 +2179,8 @@ const FLAGS = {
 export async function main(argv) {
   try {
     const { cmd, args, flags, values } = parseArgs(argv);
-    if (cmd === 'pull' && flags.has('--hook')) return runHook();
-    if (cmd === 'prompt' && flags.has('--hook')) return runPromptHook();
+    if (cmd === 'pull' && flags.has('--hook')) return await runHook();
+    if (cmd === 'prompt' && flags.has('--hook')) return await runPromptHook();
     if (!cmd) {
       out(flags.has('--version') ? VERSION : HELP);
       return 0;

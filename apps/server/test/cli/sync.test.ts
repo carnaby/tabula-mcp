@@ -697,10 +697,16 @@ describe('conflicts keep both versions', { timeout: 60_000 }, () => {
     }));
   });
 
-  it('status and push name an unresolved file that grew over 1 MiB', async () => {
+  it('status, push, pull and the hook name an unresolved file that grew over 1 MiB, and pull keeps it on record', async () => {
     const { b } = await diverged();
     expect((await runCli(['pull'], { cwd: b, env: envDesk() })).code).toBe(2);
     writeFile(b, 'docs/plan.md', 'x'.repeat(1_048_577));
+    const pull = await runCli(['pull'], { cwd: b, env: envDesk() });
+    expect(pull.code).toBe(2);
+    expect(pull.stderr).toMatch(/^unresolved docs\/plan\.md \(larger than 1 MiB\)$/m);
+    expect(Object.keys(syncState(b).unresolved)).toEqual(['docs/plan.md']);
+    const hook = await runCli(['pull', '--hook'], { cwd: b, env: envDesk() });
+    expect(hook.stdout).toContain('tabula: unresolved conflict in docs/plan.md (merged, but larger than 1 MiB); shorten it, then tabula push\n');
     const st = await runCli(['status'], { cwd: b, env: envDesk() });
     expect(st.code).toBe(2);
     expect(st.stdout).toMatch(/^ {2}unresolved\s+docs\/plan\.md \(larger than 1 MiB\)$/m);
@@ -735,6 +741,16 @@ describe('conflicts keep both versions', { timeout: 60_000 }, () => {
     expect(at, many.stdout).toBeGreaterThan(0);
     expect(lines.slice(at + 1, at + 21)).toEqual(items.slice(0, 20).map((i) => `  ${i}`));
     expect(lines[at + 21]).toBe('  … and 6 more (tabula history docs/handoff/state.md 3)');
+  });
+
+  it('push of a knowledge file lists the items gone since the server version too', async () => {
+    const path = 'docs/agents/ships-3d.md';
+    const a = makeRepo(tempDir('tabula-ck-'), cfg, { [path]: '# ships-3d\n- rule one\n- rule two\n' });
+    expect((await runCli(['push'], { cwd: a, env: envDesk() })).code).toBe(0);
+    writeFile(a, path, '# ships-3d\n- rule one\n');
+    const push = await runCli(['push'], { cwd: a, env: envDesk() });
+    expect(push.code, push.stderr).toBe(0);
+    expect(push.stdout).toContain(`pushed ${path}\n  gone since v1 (1):\n  - rule two\n`);
   });
 
   it('trims a long gone item to 120 characters', async () => {
@@ -895,6 +911,15 @@ describe('tabula history', { timeout: 60_000 }, () => {
     }
     expect(readText(a, '.gitignore')).toBe('docs/\n.env\n');
     expect(readText(a, 'docs/tracked.md')).toBe('tracked\n');
+    // Compared without letter case, like the scan: also when the tracked file is not on disk to show its spelling.
+    writeFile(a, 'docs/Gone.md', 'tracked\n');
+    git(a, 'add', '-f', 'docs/Gone.md');
+    git(a, 'commit', '-q', '-m', 'gone');
+    rmSync(join(a, 'docs', 'Gone.md'));
+    const folded = await history(a, PATH, '1', '--output', 'docs/gone.md');
+    expect(folded.code).toBe(1);
+    expect(folded.stderr).toContain('docs/gone.md is tracked by git; write the version somewhere else');
+    expect(existsSync(join(a, 'docs', 'gone.md'))).toBe(false);
   });
 
   it('shows a deleted file as deleted and still prints its versions', async () => {

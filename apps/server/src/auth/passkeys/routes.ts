@@ -41,7 +41,8 @@ export class RegistrationLinks {
   }
 }
 
-const credential = z.looseObject({
+/** What the browser returns from a passkey ceremony; the library checks the inside. */
+export const passkeyResponse = z.looseObject({
   id: z.string().min(1).max(1024),
   rawId: z.string().min(1).max(1024),
   type: z.literal('public-key'),
@@ -91,7 +92,7 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
     if (failures.count(key, now.getTime()) >= MAX_FAILURES) {
       return reply.code(429).header('retry-after', '60').send({ error: 'too_many_requests', message: 'too many failed sign-ins from this address; wait a minute' });
     }
-    const { response } = parse(z.object({ response: credential }), req.body);
+    const { response } = parse(z.object({ response: passkeyResponse }), req.body);
     const passkey = await verifyLogin(db, auth, response as unknown as AuthenticationResponseJSON, now);
     if (!passkey) {
       failures.add(key, now.getTime());
@@ -110,7 +111,7 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
   });
 
   app.post('/auth/passkey/register/verify', { onRequest: requireOrigin, bodyLimit: 64 * 1024 }, async (req, reply) => {
-    const body = parse(z.object({ token: z.string().max(100), name: z.string().max(200), response: credential }), req.body);
+    const body = parse(z.object({ token: z.string().max(100), name: z.string().max(200), response: passkeyResponse }), req.body);
     // The name is checked first, so a bad name does not use up the link.
     const name = cleanPasskeyName(body.name, deviceLabel(req.headers['user-agent'] ?? ''));
     const now = new Date();

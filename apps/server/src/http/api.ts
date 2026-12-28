@@ -21,6 +21,7 @@ import { recall } from '../domain/recall.js';
 import { DIGEST_BUDGET } from '../domain/tokens.js';
 import { MEMORY_KINDS } from '../domain/validation.js';
 import { agentRoutes } from './agents-api.js';
+import { approvalRoutes } from './approval-api.js';
 import { fileRoutes } from './files-api.js';
 import { reportRoutes } from './reports-api.js';
 import { homeRoutes } from './home-api.js';
@@ -50,6 +51,7 @@ export const apiRoutes: FastifyPluginAsync<{ db: Db; config: Config; store: Medi
   await app.register(reportRoutes, { db, config, store, mediaKey });
   await app.register(homeRoutes, { db, config });
   await app.register(messageRoutes, { db });
+  await app.register(approvalRoutes, { authCtx });
   await app.register(securityRoutes, { authCtx });
 
   // Projects

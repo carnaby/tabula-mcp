@@ -20,15 +20,19 @@ const TIMEOUT_MS = 120_000;
 const ALGORITHMS = [COSEALG.EdDSA, COSEALG.ES256, COSEALG.RS256];
 class Rollback extends Error {}
 
+/** What an existing passkey signs: a sign-in, or one bound action (see challengeBinding). */
+export type AssertionFor = { purpose: 'login'; binding: null } | { purpose: 'approve' | 'add'; binding: string };
+const LOGIN: AssertionFor = { purpose: 'login', binding: null };
+
 /**
  * The challenge check the library calls back. The library turns any error into a refused response, so a database
  * error is kept here and thrown again after it: a failing database is a server error, never a refused passkey.
  */
-function challengeCheck(db: Db, purpose: ChallengePurpose, registrationId: string | null, now: Date) {
+function challengeCheck(db: Db, purpose: ChallengePurpose, registrationId: string | null, now: Date, binding: string | null = null) {
   let failure: { error: unknown } | undefined;
   return {
     consume: (challenge: string) =>
-      consumeChallenge(db, challenge, purpose, registrationId, now).catch((error: unknown) => {
+      consumeChallenge(db, challenge, purpose, registrationId, now, binding).catch((error: unknown) => {
         failure = { error };
         return false;
       }),
@@ -38,18 +42,23 @@ function challengeCheck(db: Db, purpose: ChallengePurpose, registrationId: strin
   };
 }
 
-/** Sign-in without a user name: any of the owner's passkeys (discoverable credentials), user verification required. */
-export async function loginOptions(db: Db, auth: AuthSettings, now: Date): Promise<PublicKeyCredentialRequestOptionsJSON> {
+/** No user name and no list of keys: any of the owner's passkeys (discoverable credentials), user verification required. */
+export async function assertionOptions(db: Db, auth: AuthSettings, use: AssertionFor, now: Date): Promise<PublicKeyCredentialRequestOptionsJSON> {
   const options = await generateAuthenticationOptions({ rpID: auth.rpId, userVerification: 'required', timeout: TIMEOUT_MS });
-  await saveChallenge(db, { challenge: options.challenge, purpose: 'login', registrationId: null, now });
+  await saveChallenge(db, { challenge: options.challenge, purpose: use.purpose, registrationId: null, binding: use.binding, now });
   return options;
 }
 
-/** The passkey that signed this sign-in, or null (unknown key, a challenge not issued or used, another origin, a counter that went back). */
-export async function verifyLogin(db: Db, auth: AuthSettings, response: AuthenticationResponseJSON, now: Date): Promise<Passkey | null> {
+/**
+ * The passkey that signed exactly this use, or null (unknown key, a challenge not issued for it or used, another origin,
+ * a counter that went back). It records the use of the passkey and never touches a session.
+ */
+export async function verifyAssertion(
+  db: Db, auth: AuthSettings, use: AssertionFor, response: AuthenticationResponseJSON, now: Date,
+): Promise<Passkey | null> {
   const passkey = await findPasskey(db, response.id);
   if (!passkey) return null;
-  const challenges = challengeCheck(db, 'login', null, now);
+  const challenges = challengeCheck(db, use.purpose, null, now, use.binding);
   let newCounter: number;
   try {
     const result = await verifyAuthenticationResponse({
@@ -69,7 +78,7 @@ export async function verifyLogin(db: Db, auth: AuthSettings, response: Authenti
     newCounter = result.authenticationInfo.newCounter;
   } catch {
     challenges.rethrow();
-    // The library explains why in its message (with the challenge in it); a refused sign-in needs no details.
+    // The library explains why in its message (with the challenge in it); a refused signature needs no details.
     return null;
   }
   // Spec §4.1: a counter that did not move forward means a cloned authenticator. The library refuses it as well;
@@ -78,6 +87,12 @@ export async function verifyLogin(db: Db, auth: AuthSettings, response: Authenti
   if (!(await recordPasskeyUse(db, passkey.id, newCounter, now))) return null;
   return passkey;
 }
+
+export const loginOptions = (db: Db, auth: AuthSettings, now: Date): Promise<PublicKeyCredentialRequestOptionsJSON> =>
+  assertionOptions(db, auth, LOGIN, now);
+
+export const verifyLogin = (db: Db, auth: AuthSettings, response: AuthenticationResponseJSON, now: Date): Promise<Passkey | null> =>
+  verifyAssertion(db, auth, LOGIN, response, now);
 
 /** A new resident passkey with user verification, attestation "none"; the owner's existing passkeys are excluded. */
 export async function registrationOptions(db: Db, auth: AuthSettings, registrationId: string, now: Date): Promise<PublicKeyCredentialCreationOptionsJSON> {

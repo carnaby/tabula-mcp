@@ -2,7 +2,7 @@ import { and, eq, gt, isNull } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { clearedSessionCookie, readCookie, sessionCookie } from '../../src/auth/cookie.js';
 import {
-  cleanPasskeyName, consumeChallenge, countPasskeys, deletePasskey, insertPasskey, recordPasskeyUse, renamePasskey, saveChallenge,
+  challengeBinding, cleanPasskeyName, consumeChallenge, countPasskeys, deletePasskey, insertPasskey, recordPasskeyUse, renamePasskey, saveChallenge,
   webauthnUserId,
 } from '../../src/auth/passkeys/store.js';
 import { createRegistration, findRegistration, useRegistration } from '../../src/auth/passkeys/registrations.js';
@@ -118,6 +118,22 @@ describe('WebAuthn challenges', () => {
     expect(await consumeChallenge(db, 'c2', 'register', reg.id, at(5 * 60_000 + 1, t0))).toBe(false);
     await saveChallenge(db, { challenge: 'c3', purpose: 'register', registrationId: reg.id, now: t0 });
     expect(await consumeChallenge(db, 'c3', 'register', reg.id, t0)).toBe(true);
+  });
+
+  it('are used only with the binding they were issued for', async () => {
+    const t0 = new Date();
+    const binding = challengeBinding(['approve', 'm1', 1, null]);
+    const others = [['approve', 'm1', 2, null], ['approve', 'm2', 1, null], ['approve', 'm1', 1, 'null'], ['approve', 'm1', '1', null]].map(challengeBinding);
+    expect(new Set([binding, ...others]).size).toBe(5);
+    await saveChallenge(db, { challenge: 'c1', purpose: 'approve', registrationId: null, binding, now: t0 });
+    for (const other of [...others, null]) expect(await consumeChallenge(db, 'c1', 'approve', null, t0, other)).toBe(false);
+    expect(await consumeChallenge(db, 'c1', 'approve', null, t0)).toBe(false);
+    expect(await consumeChallenge(db, 'c1', 'add', null, t0, binding)).toBe(false);
+    expect(await consumeChallenge(db, 'c1', 'approve', null, t0, binding)).toBe(true);
+    expect(await consumeChallenge(db, 'c1', 'approve', null, t0, binding)).toBe(false);
+    await saveChallenge(db, { challenge: 'c2', purpose: 'login', registrationId: null, now: t0 });
+    expect(await consumeChallenge(db, 'c2', 'login', null, t0, binding)).toBe(false);
+    expect(await consumeChallenge(db, 'c2', 'login', null, t0)).toBe(true);
   });
 });
 

@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { AGENT_READ_ONLY, badRequest, DomainError, forbidden, notFound } from '../domain/errors.js';
-import { getFile, listFiles, type ProjectFile } from '../domain/files.js';
+import { type FileRevision, getFile, getFileRevision, listFileRevisions, listFiles, type ProjectFile } from '../domain/files.js';
 import {
   DOCUMENT_LIMITS, type DocumentState, documentHead, documentPrefixes, documentReader, documentStates, getDocumentText, mimeBase,
 } from '../domain/documents.js';
@@ -155,10 +155,12 @@ function chunkEnd(content: string, offset: number): number {
   return end;
 }
 
-/** read_file's header line, which get repeats for a file. */
-function fileHeader(f: ProjectFile, offset: number): string {
+/** read_file's header line, which get repeats for a file; `kept` is an earlier version of it. */
+function fileHeader(f: ProjectFile, offset: number, kept?: FileRevision): string {
+  const v = kept ?? f;
+  const revision = kept ? ' (revision)' : '';
   const from = offset > 0 ? ` · from character ${offset}` : '';
-  return `[file ${f.path} · ${refOf(f.id)} · version ${f.version} · sha256 ${f.sha256} · ${f.content.length} characters${from}]`;
+  return `[file ${f.path} · ${refOf(f.id)} · version ${v.version}${revision} · sha256 ${v.sha256} · ${v.content.length} characters${from}]`;
 }
 
 /** A file as get shows it: like read_file's first part; a deleted file with its last content. */
@@ -302,20 +304,41 @@ export async function agentListFiles(ctx: AgentContext, project: string): Promis
   }));
 }
 
-/** The file's text from offset, at most READ_CHUNK characters; the footer names the next offset. */
+/** Every kept version of a file, the current one first: one line each. */
+async function fileHistory(db: Db, f: ProjectFile): Promise<string> {
+  // A write since `f` was read would list its version twice.
+  const kept = (await listFileRevisions(db, f.projectId, f.path)).filter((r) => r.version < f.version);
+  return [{ ...f, createdAt: f.updatedAt }, ...kept]
+    .map((v) => `v${v.version} · ${v.createdAt.toISOString()} · ${v.updatedBy} · ${v.size} B`)
+    .join('\n');
+}
+
+/**
+ * The file's text from offset, at most READ_CHUNK characters; the footer names the next offset. `version` reads an
+ * earlier kept version (the current number is the file itself), `history` lists the versions instead of the text.
+ */
 export async function agentReadFile(
-  ctx: AgentContext, input: { project: string; path: string; offset?: number },
+  ctx: AgentContext, input: { project: string; path: string; offset?: number; version?: number; history?: boolean },
 ): Promise<AgentFileRead> {
+  const { version, history } = input;
+  if (history && version !== undefined) throw badRequest('pass either version or history, not both');
   const f = await getFile(ctx.db, input.project, input.path);
   if (f.deletedAt) throw notFound(`file "${f.path}" was deleted in project "${input.project}"; call list_files for the current files`);
+  if (history) return { header: await fileHistory(ctx.db, f) };
+  if (version !== undefined && version > f.version) throw notFound(`version ${version} of "${f.path}" does not exist`);
+  const kept = version === undefined || version === f.version
+    ? undefined
+    : await getFileRevision(ctx.db, input.project, f.path, version);
+  const { content } = kept ?? f;
   const offset = Math.max(0, Math.trunc(input.offset ?? 0));
-  const total = f.content.length;
+  const total = content.length;
   if (offset > 0 && offset >= total) return { header: `[offset ${offset} is past the end of the file (${total} characters)]` };
-  const end = chunkEnd(f.content, offset);
-  const header = fileHeader(f, offset);
-  const text = f.content.slice(offset, end);
+  const end = chunkEnd(content, offset);
+  const header = fileHeader(f, offset, kept);
+  const text = content.slice(offset, end);
   if (end === total) return { header, text };
-  return { header, text, footer: `[… part ends at character ${end} of ${total} — call read_file again with offset: ${end}]` };
+  const same = kept ? `, version: ${kept.version}` : '';
+  return { header, text, footer: `[… part ends at character ${end} of ${total} — call read_file again with offset: ${end}${same}]` };
 }
 
 /** Agents without the tabula command (Claude Code on the web, claude.ai) save synced files with this. */

@@ -1582,16 +1582,23 @@ async function runHook() {
   } catch (e) {
     report(e);
   } finally {
-    // Printed even when the server is gone: none of these lines needs it.
-    try {
-      const origin = originLine(choice, result?.server);
-      if (origin) out(origin);
-      for (const line of machineLines(repo, conn)) out(line);
-      for (const line of changedLines(repo, input, result)) out(line);
-      const late = await behind.wait(Math.min(deadline, (pullEnd ?? Date.now()) + HOOK_FETCH_WAIT_MS));
-      if (late) out(`tabula: this clone is ${late.count} commits behind ${late.upstream}; git pull before you work.`);
-    } catch (e) {
-      report(e);
+    // Printed even when the server is gone: none of these lines needs it. Each group on its own, so one that fails
+    // never drops another.
+    const steps = [
+      () => [originLine(choice, result?.server)].filter(Boolean),
+      () => machineLines(repo, conn),
+      () => changedLines(repo, input, result),
+      async () => {
+        const late = await behind.wait(Math.min(deadline, (pullEnd ?? Date.now()) + HOOK_FETCH_WAIT_MS));
+        return late ? [`tabula: this clone is ${late.count} commits behind ${late.upstream}; git pull before you work.`] : [];
+      },
+    ];
+    for (const step of steps) {
+      try {
+        for (const line of await step()) out(line);
+      } catch (e) {
+        report(e);
+      }
     }
   }
   return 0;
@@ -1656,10 +1663,14 @@ function machineLines(repo, conn) {
   if (!matchesAny(own, repo.config.sync)) {
     lines.push(`tabula: ${own} is not synced (.tabula.json "sync"); its environment notes stay on this computer`);
   }
-  // Exit 1: not ignored. A failed or timed-out check (status 128 or null) says nothing.
-  const ignored = spawnSync('git', ['check-ignore', '-q', own], { cwd: repo.root, timeout: HOOK_GIT_CHECK_MS, windowsHide: true, stdio: 'ignore' });
-  if (ignored.status === 1) {
-    lines.push(`tabula: ${own} is not ignored by git; add docs/machines/ to .gitignore so machine names stay out of the repository`);
+  // Exit 1: not ignored (check-ignore also says so of a tracked file, whatever .gitignore holds). A failed or timed-out
+  // check (status 128 or null) says nothing.
+  const check = { cwd: repo.root, timeout: HOOK_GIT_CHECK_MS, windowsHide: true };
+  if (spawnSync('git', ['check-ignore', '-q', own], { ...check, stdio: 'ignore' }).status === 1) {
+    const tracked = spawnSync('git', ['ls-files', '--', own], { ...check, encoding: 'utf8' });
+    lines.push(tracked.status === 0 && tracked.stdout.trim()
+      ? `tabula: ${own} is tracked by git; run git rm --cached ${own} and add docs/machines/ to .gitignore so machine names stay out of the repository`
+      : `tabula: ${own} is not ignored by git; add docs/machines/ to .gitignore so machine names stay out of the repository`);
   }
   return lines;
 }
@@ -1673,7 +1684,8 @@ function changedLines(repo, input, result) {
     const f = meta.get(path);
     if (!f || !(f.isState || matchesAny(path, repo.config.state))) continue;
     const at = hookTime(f.updatedAt);
-    lines.push(`tabula: ${hookPath(path)} changed in Tabula while this session was running (version ${f.version}, ${hookName(f.updatedBy)}${at ? `, ${at} UTC` : ''}): read it again and build on it; what you remember of it is out of date.`);
+    const facts = [...(Number.isInteger(f.version) ? [`version ${f.version}`] : []), hookName(f.updatedBy), ...(at ? [`${at} UTC`] : [])];
+    lines.push(`tabula: ${hookPath(path)} changed in Tabula while this session was running (${facts.join(', ')}): read it again and build on it; what you remember of it is out of date.`);
   }
   return lines;
 }
@@ -1684,14 +1696,23 @@ const gitOutput = (cwd, args, ms) => new Promise((resolve) => {
 });
 
 /**
+ * A command that exists on Windows (Git for Windows puts its usr/bin on the PATH of what git runs) and on POSIX and
+ * fails at once: as GIT_ASKPASS and SSH_ASKPASS it answers every prompt with nothing. Where it is missing, git and ssh
+ * fail to run it and give up the same way.
+ */
+const NO_ASKPASS = 'false';
+
+/**
  * Starts `git fetch` of the branch's remote and then counts the commits HEAD lacks from its upstream. The fetch never
- * asks for anything (no terminal, no credential manager window, no ssh passphrase) and holds no pipe of the hook: on
- * Windows a grandchild (ssh, git-remote-https) would keep the hook's output open. wait(until) gives { count, upstream }
- * when the clone is behind, or null; a fetch not done by then is stopped.
+ * asks for anything (no terminal, no credential manager window, no askpass, no ssh passphrase) and holds no pipe of
+ * the hook: on Windows a grandchild (ssh, git-remote-https) would keep the hook's output open. It is never killed: a
+ * kill on Windows leaves git's helpers running and can leave a stale ref lock. A fetch still running when the hook
+ * stops waiting finishes on its own after the hook exits; git's own limits end a stalled one (an https transfer below
+ * 1 byte/s for 5 s, an ssh connection not made within 5 s). wait(until) gives { count, upstream } when the clone is
+ * behind, or null.
  */
 function startBehindCheck(root, deadline) {
   const left = () => Math.max(1, deadline - Date.now());
-  let child = null;
   let stopped = false;
   const result = (async () => {
     const [upstream, sshCommand] = await Promise.all([
@@ -1700,26 +1721,24 @@ function startBehindCheck(root, deadline) {
     ]);
     const name = upstream?.trim();
     if (!name || stopped) return null;
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+    const env = {
+      ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: NO_ASKPASS, SSH_ASKPASS: NO_ASKPASS,
+    };
     // Only when the user has no ssh command of their own (GIT_SSH_COMMAND would override core.sshCommand).
-    if (sshCommand === null) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+    if (sshCommand === null) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o ConnectTimeout=5';
+    const args = [
+      '-c', 'gc.auto=0', '-c', 'credential.interactive=false', '-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=5',
+      'fetch', '--quiet', '--no-recurse-submodules',
+    ];
     const fetched = await new Promise((resolve) => {
-      const done = (ok) => {
-        clearTimeout(timer);
-        resolve(ok);
-      };
-      const timer = setTimeout(() => {
-        child?.kill();
-        done(false);
-      }, left());
-      timer.unref();
+      let child;
       try {
-        child = spawn('git', ['-c', 'gc.auto=0', 'fetch', '--quiet'], { cwd: root, env, stdio: 'ignore', windowsHide: true });
+        child = spawn('git', args, { cwd: root, env, stdio: 'ignore', windowsHide: true, detached: true });
       } catch {
-        return done(false);
+        return resolve(false);
       }
-      child.on('error', () => done(false));
-      child.on('exit', (code) => done(code === 0));
+      child.on('error', () => resolve(false));
+      child.on('exit', (code) => resolve(code === 0));
       child.unref();
     });
     if (!fetched || stopped) return null;
@@ -1728,10 +1747,10 @@ function startBehindCheck(root, deadline) {
     return { count, upstream: /^[A-Za-z0-9._/-]+$/.test(name) ? name : 'its upstream' };
   })().catch(() => null);
   return {
+    // Stops waiting at `until`; the fetch itself goes on.
     wait: (until) => new Promise((resolve) => {
       const timer = setTimeout(() => {
         stopped = true;
-        if (child && child.exitCode === null && child.signalCode === null) child.kill();
         resolve(null);
       }, Math.max(0, until - Date.now()));
       result.then((v) => {

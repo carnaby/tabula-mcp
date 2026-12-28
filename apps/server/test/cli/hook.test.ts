@@ -413,6 +413,16 @@ describe('tabula pull --hook names the machine', { timeout: 60_000 }, () => {
     ]);
   });
 
+  it('says how to untrack the file of this computer when git tracks it', async () => {
+    const a = makeRepo(tempDir('tabula-ht-'), cfg, { 'docs/machines/desk.md': `# desk\nmachine_id: ${DESK_ID}\n` });
+    git(a, 'add', '-f', 'docs/machines/desk.md');
+    git(a, 'commit', '-q', '-m', 'machine');
+    expect((await bare(a)).stdout.trim().split('\n')).toEqual([
+      machineLine({ own: true }),
+      'tabula: docs/machines/desk.md is tracked by git; run git rm --cached docs/machines/desk.md and add docs/machines/ to .gitignore so machine names stay out of the repository',
+    ]);
+  });
+
   it('pulls the files of the other computers right after the state files', async () => {
     const root = tempDir('tabula-hf-');
     const files: Record<string, string> = { 'docs/handoff/state.md': 'state', 'docs/machines/lap.md': '# lap\n' };
@@ -544,7 +554,8 @@ describe('tabula pull --hook says when the clone is behind', { timeout: 60_000 }
       const hung = await bare(b);
       expect(hung).toMatchObject({ code: 0, stderr: '' });
       expect(hung.stdout).toBe(`${deskLine}\n`);
-      expect(hung.ms - base.ms, `${base.ms} ms without a fetch, ${hung.ms} ms with one`).toBeLessThan(1600);
+      // The cap is 1 s after the pull; the rest is room for a slow machine, far below the 5 s git itself would wait.
+      expect(hung.ms - base.ms, `${base.ms} ms without a fetch, ${hung.ms} ms with one`).toBeLessThan(2200);
     } finally {
       for (const s of sockets) s.destroy();
       hang.close();

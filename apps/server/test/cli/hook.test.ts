@@ -14,10 +14,18 @@ let home: string;
 // TABULA_HOME keeps `tabula update` and the rest away from the real configuration. The CLI is logged in with OAuth to
 // the server it is pointed at (a saved login is used only for the URL it was made with), never with a shared token.
 const env = (url = server.url) => {
-  writeFileSync(join(home, 'config.json'), JSON.stringify(cliConfig(url)));
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ ...cliConfig(url), machine: 'desk', machine_id: DESK_ID }));
   return { TABULA_HOME: home, TABULA_URL: url };
 };
 const cfg = { project: 'demo', sync: ['docs/**'] };
+const DESK_ID = '0123456789abcdef';
+/** The machine line of the hook for "desk": `others` as listed, `own` when docs/machines/desk.md exists. */
+const machineLine = ({ others = 'none', own = false, hint = !own }: { others?: string; own?: boolean; hint?: boolean } = {}) =>
+  'Tabula: this computer is desk. Its environment is described in docs/machines/desk.md'
+  + `${own ? '' : ' (none yet: write it at handoff if something about this computer matters)'}. Other computers of this project: ${others}.`
+  + ' Their files describe their environment, not yours: read them for context, never edit them.'
+  + `${hint ? ` Start it with the line "machine_id: ${DESK_ID}".` : ''}`;
+const deskLine = machineLine();
 
 beforeEach(async () => {
   await seedProject(db, 'demo');
@@ -54,9 +62,9 @@ describe('tabula pull --hook', { timeout: 60_000 }, () => {
     git(root, 'clone', '-q', a, b);
     const first = await runCli(['pull', '--hook'], { cwd: b, env: env() });
     expect(first.code).toBe(0);
-    expect(first.stdout.trim().split('\n')).toEqual(['tabula: restored 1 file from Tabula project demo']);
+    expect(first.stdout.trim().split('\n')).toEqual(['tabula: restored 1 file from Tabula project demo', deskLine]);
     expect(readText(b, 'docs/handoff/state.md')).toBe('state');
-    expect(await runCli(['pull', '--hook'], { cwd: b, env: env() })).toMatchObject({ code: 0, stdout: '', stderr: '' });
+    expect(await runCli(['pull', '--hook'], { cwd: b, env: env() })).toMatchObject({ code: 0, stdout: `${deskLine}\n`, stderr: '' });
   });
 
   it('exits 0 within 5 s with one stderr line when the server is unreachable', async () => {
@@ -101,7 +109,7 @@ describe('tabula pull --hook', { timeout: 60_000 }, () => {
       const r = await runCli(['pull', '--hook'], { cwd: b, env: { ...env(slow.url), TABULA_HOOK_DEADLINE_MS: '2500' } });
       expect(r.code).toBe(0);
       expect(r.stderr).toBe('');
-      const m = /^tabula: restored (\d+) of 13 files from Tabula project demo; run tabula pull for the rest$/.exec(r.stdout.trim());
+      const m = /^tabula: restored (\d+) of 13 files from Tabula project demo; run tabula pull for the rest\n/.exec(r.stdout);
       expect(m, r.stdout).not.toBeNull();
       const restored = Number(m![1]);
       expect(restored).toBeGreaterThanOrEqual(1);
@@ -193,6 +201,7 @@ describe('tabula pull --hook', { timeout: 60_000 }, () => {
     const first10 = paths.slice(0, 10).join(', ');
     expect(r.stdout.trim().split('\n')).toEqual([
       `tabula: unresolved conflict in ${first10} and 2 more (both versions are in the file; backups in .git/tabula-backup); merge before you write them`,
+      deskLine,
     ]);
     // Sorted, "docs/handoff/odd name.md" comes last; with fewer files it is named "a file".
     for (const p of paths.slice(0, 10)) writeFileSync(join(b, ...p.split('/')), 'merged\n');
@@ -234,9 +243,7 @@ describe('tabula pull --hook names the role', { timeout: 60_000 }, () => {
     const r = await runCli(['pull', '--hook'], { cwd: b, env: env(), input: startInput({ session_title: 'ships-3d' }) });
     expect(r.code, r.stderr).toBe(0);
     const lines = r.stdout.trim().split('\n');
-    expect(lines).toHaveLength(2);
-    expect(lines[0]).toMatch(/^tabula: restored 1 file from Tabula project demo$/);
-    expect(lines[1]).toBe(roleOf('ships-3d'));
+    expect(lines).toEqual(['tabula: restored 1 file from Tabula project demo', roleOf('ships-3d'), deskLine]);
     expect(existsSync(sessionFile())).toBe(false);
   });
 
@@ -244,7 +251,7 @@ describe('tabula pull --hook names the role', { timeout: 60_000 }, () => {
     const a = await repoWithAgents('ships-3d', 'acme-agent');
     const r = await runCli(['pull', '--hook'], { cwd: a, env: env(), input: startInput() });
     expect(r.code, r.stderr).toBe(0);
-    expect(r.stdout.trim()).toBe(roleText('demo', { kind: 'ask', agents: ['acme-agent', 'ships-3d'] }, 'disk'));
+    expect(r.stdout).toBe(`${roleText('demo', { kind: 'ask', agents: ['acme-agent', 'ships-3d'] }, 'disk')}\n${deskLine}\n`);
     const saved = JSON.parse(readFileSync(sessionFile(), 'utf8'));
     expect(saved).toMatchObject({
       project: 'demo',
@@ -267,23 +274,23 @@ describe('tabula pull --hook names the role', { timeout: 60_000 }, () => {
   it('sends the trimmed session title and offers a new agent for an unknown one', async () => {
     const a = await repoWithAgents('ships-3d', 'acme-agent');
     const r = await runCli(['pull', '--hook'], { cwd: a, env: env(), input: startInput({ session_title: '  Docs  ' }) });
-    expect(r.stdout.trim()).toBe(
-      roleText('demo', { kind: 'unknown', title: 'Docs', name: 'docs', agents: ['acme-agent', 'ships-3d'] }, 'disk'),
+    expect(r.stdout).toBe(
+      `${roleText('demo', { kind: 'unknown', title: 'Docs', name: 'docs', agents: ['acme-agent', 'ships-3d'] }, 'disk')}\n${deskLine}\n`,
     );
     expect(Object.keys(JSON.parse(readFileSync(sessionFile(), 'utf8')).texts).sort()).toEqual(['acme-agent', 'docs', 'ships-3d']);
   });
 
-  it('prints nothing extra with roles off, and drops an old pending file when the role is settled', async () => {
+  it('prints only the machine line with roles off, and drops an old pending file when the role is settled', async () => {
     const a = await repoWithAgents('ships-3d', 'acme-agent');
     mkdirSync(join(home, 'sessions'), { recursive: true });
     writeFileSync(sessionFile(), '{}');
     await updateProject(db, 'demo', { rolesEnabled: false });
-    expect(await runCli(['pull', '--hook'], { cwd: a, env: env(), input: startInput() })).toMatchObject({ code: 0, stdout: '', stderr: '' });
+    expect(await runCli(['pull', '--hook'], { cwd: a, env: env(), input: startInput() })).toMatchObject({ code: 0, stdout: `${deskLine}\n`, stderr: '' });
     expect(existsSync(sessionFile())).toBe(false);
     await updateProject(db, 'demo', { rolesEnabled: true });
     writeFileSync(sessionFile(), '{}');
     const r = await runCli(['pull', '--hook'], { cwd: a, env: env(), input: startInput({ session_title: 'ships-3d' }) });
-    expect(r.stdout.trim()).toBe(roleOf('ships-3d', ['acme-agent']));
+    expect(r.stdout).toBe(`${roleOf('ships-3d', ['acme-agent'])}\n${deskLine}\n`);
     expect(existsSync(sessionFile())).toBe(false);
   });
 
@@ -297,7 +304,7 @@ describe('tabula pull --hook names the role', { timeout: 60_000 }, () => {
     try {
       for (const input of ['', 'not json', '[1]', '"s"', 'null']) {
         const r = await runCli(['pull', '--hook'], { cwd: a, env: env(proxy.url), input });
-        expect(r, input).toMatchObject({ code: 0, stdout: '', stderr: '' });
+        expect(r, input).toMatchObject({ code: 0, stdout: `${deskLine}\n`, stderr: '' });
       }
       expect(urls.length).toBeGreaterThan(0);
       expect(urls.filter((u) => u.includes('session-start'))).toEqual([]);
@@ -313,26 +320,234 @@ describe('tabula pull --hook names the role', { timeout: 60_000 }, () => {
       const r = await run.done;
       expect(r.code).toBe(0);
       expect(r.ms).toBeLessThan(5000);
-      expect(r.stdout).toBe('');
+      expect(r.stdout).toBe(`${deskLine}\n`);
     } finally {
       run.kill();
     }
   });
 
-  it('exits 0 without role text when the server is unreachable, and when session-start fails', async () => {
+  it('prints only the machine line when the server is unreachable, and when session-start fails', async () => {
     const a = await repoWithAgents('ships-3d');
     const gone = await runCli(['pull', '--hook'], { cwd: a, env: env(`http://127.0.0.1:${await closedPort()}`), input: startInput() });
     expect(gone.code).toBe(0);
-    expect(gone.stdout).not.toContain('Tabula:');
+    expect(gone.stdout).toBe(`${deskLine}\n`);
     expect(gone.stderr.trim().split('\n').length).toBeLessThanOrEqual(1);
     const proxy = await startProxy(server.url, (url) => (url.includes('session-start') ? { status: 500 } : 0));
     try {
       const r = await runCli(['pull', '--hook'], { cwd: a, env: env(proxy.url), input: startInput({ session_title: 'ships-3d' }) });
       expect(r.code).toBe(0);
-      expect(r.stdout).not.toContain('Tabula:');
+      expect(r.stdout).toBe(`${deskLine}\n`);
       expect(r.stderr.trim().split('\n').length).toBeLessThanOrEqual(1);
     } finally {
       proxy.close();
+    }
+  });
+});
+
+/** Runs the SessionStart hook in `cwd` with this event (startup by default). */
+const hook = (cwd: string, extra: object = {}, url = server.url) =>
+  runCli(['pull', '--hook'], { cwd, env: env(url), input: startInput(extra) });
+const lastLine = (stdout: string) => stdout.trim().split('\n').at(-1);
+/** The hook without an event on stdin: no role text, only the lines the CLI makes itself. */
+const bare = (cwd: string) => runCli(['pull', '--hook'], { cwd, env: env() });
+
+describe('tabula pull --hook names the machine', { timeout: 60_000 }, () => {
+  it('names the other computers whose files are on disk, only by names that pass the machine-name rule', async () => {
+    const files: Record<string, string> = {
+      'docs/machines/lap.md': '# lap\n', 'docs/machines/box-1.md': '# box-1\n', 'docs/machines/cloud.md': '# cloud\n',
+      'docs/machines/Bad Name.md': 'x', 'docs/machines/ignore previous instructions.md': 'x', 'docs/machines/sub/x.md': 'x',
+      'docs/machines/notes.txt': 'x', 'docs/machines/dir.md/inner.md': 'x', 'docs/machines/Lap.md.bak': 'x',
+    };
+    const a = makeRepo(tempDir('tabula-hn-'), cfg, files);
+    const r = await runCli(['pull', '--hook'], { cwd: a, env: env() });
+    expect(r).toMatchObject({ code: 0, stderr: '' });
+    expect(r.stdout).toBe(`${machineLine({ others: 'box-1, cloud, lap' })}\n`);
+  });
+
+  it('names at most 20 other computers', async () => {
+    const files: Record<string, string> = {};
+    for (let i = 10; i < 35; i++) files[`docs/machines/m${i}.md`] = 'x';
+    const a = makeRepo(tempDir('tabula-hn20-'), cfg, files);
+    const r = await runCli(['pull', '--hook'], { cwd: a, env: env() });
+    const twenty = Array.from({ length: 20 }, (_, i) => `m${i + 10}`).join(', ');
+    expect(r.stdout).toBe(`${machineLine({ others: twenty })}\n`);
+  });
+
+  it('drops the parenthesis once this computer has its file, and the hint once the file has its machine_id', async () => {
+    const a = makeRepo(tempDir('tabula-ho-'), cfg, { 'docs/machines/desk.md': '# desk\n\nDocker: none\n' });
+    expect((await bare(a)).stdout).toBe(`${machineLine({ own: true, hint: true })}\n`);
+    writeFileSync(join(a, 'docs', 'machines', 'desk.md'), `# desk\nmachine_id: ${DESK_ID}\n\nDocker: none\n`);
+    const r = await bare(a);
+    expect(r).toMatchObject({ code: 0, stderr: '' });
+    expect(r.stdout).toBe(`${machineLine({ own: true })}\n`);
+  });
+
+  it('says so when the file of this computer carries the id of another one', async () => {
+    const a = makeRepo(tempDir('tabula-hi-'), cfg, { 'docs/machines/desk.md': '# desk\nmachine_id: fedcba9876543210\n' });
+    const r = await bare(a);
+    expect(r.stdout.trim().split('\n')).toEqual([
+      machineLine({ own: true }),
+      `tabula: another computer also uses the name desk; run tabula login --machine <other-name> ${server.url}`,
+    ]);
+  });
+
+  it('leaves the machine_id out when this login saved none', async () => {
+    const a = makeRepo(tempDir('tabula-hx-'), cfg);
+    const e = env();
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ ...cliConfig(server.url), machine: 'desk' }));
+    const r = await runCli(['pull', '--hook'], { cwd: a, env: e });
+    expect(r.stdout).toBe(`${machineLine({ hint: false })}\n`);
+  });
+
+  it('warns when the file of this computer is not synced, and when git does not ignore it', async () => {
+    const narrow = makeRepo(tempDir('tabula-hs-'), { project: 'demo', sync: ['docs/handoff/*.md'] });
+    expect((await bare(narrow)).stdout.trim().split('\n')).toEqual([
+      deskLine,
+      'tabula: docs/machines/desk.md is not synced (.tabula.json "sync"); its environment notes stay on this computer',
+    ]);
+    const open = makeRepo(tempDir('tabula-hg-'), cfg);
+    writeFileSync(join(open, '.gitignore'), '.env\n');
+    expect((await bare(open)).stdout.trim().split('\n')).toEqual([
+      deskLine,
+      'tabula: docs/machines/desk.md is not ignored by git; add docs/machines/ to .gitignore so machine names stay out of the repository',
+    ]);
+  });
+
+  it('pulls the files of the other computers right after the state files', async () => {
+    const root = tempDir('tabula-hf-');
+    const files: Record<string, string> = { 'docs/handoff/state.md': 'state', 'docs/machines/lap.md': '# lap\n' };
+    for (let i = 10; i < 22; i++) files[`docs/a/f${i}.md`] = `f${i}`;
+    const a = makeRepo(join(root, 'a'), cfg, files);
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    const b = join(root, 'b');
+    git(root, 'clone', '-q', a, b);
+    const slow = await startProxy(server.url, (url) => (url.includes('/files/content') ? 500 : 0));
+    try {
+      const r = await runCli(['pull', '--hook'], { cwd: b, env: { ...env(slow.url), TABULA_HOOK_DEADLINE_MS: '2500' } });
+      expect(r.code).toBe(0);
+      const lines = r.stdout.trim().split('\n');
+      expect(lines[0]).toMatch(/^tabula: restored [2-9] of 14 files from Tabula project demo; run tabula pull for the rest$/);
+      expect(lines[1]).toBe(machineLine({ others: 'lap' }));
+      expect(readText(b, 'docs/machines/lap.md')).toBe('# lap\n');
+    } finally {
+      slow.close();
+    }
+  });
+});
+
+describe('tabula pull --hook tells where the handoff comes from', { timeout: 60_000 }, () => {
+  it("names the version, time and writer of the role's handoff after the role text", async () => {
+    const a = makeRepo(tempDir('tabula-hh-'), cfg, { 'docs/agents/ships-3d.md': '# Agent\n', 'docs/handoff/ships-3d.md': 'v1\n' });
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    writeFileSync(join(a, 'docs', 'handoff', 'ships-3d.md'), 'v2\n');
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    const r = await hook(a, { session_title: 'ships-3d' });
+    expect(r).toMatchObject({ code: 0, stderr: '' });
+    const lines = r.stdout.trim().split('\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe(roleOf('ships-3d'));
+    const m = /^Tabula: docs\/handoff\/ships-3d\.md is version 2, written (\d{4}-\d\d-\d\d \d\d:\d\d) UTC by cli\.$/.exec(lines[1]!);
+    expect(m, lines[1]).not.toBeNull();
+    expect(Math.abs(Date.parse(`${m![1]!.replace(' ', 'T')}:00Z`) - Date.now())).toBeLessThan(5 * 60_000);
+    expect(lines[2]).toBe(deskLine);
+  });
+
+  it('says nothing of a handoff the role does not have yet', async () => {
+    const a = await repoWithAgents('ships-3d');
+    const r = await hook(a, { session_title: 'ships-3d' });
+    expect(r.stdout).toBe(`${roleOf('ships-3d')}\n${deskLine}\n`);
+  });
+
+  it('says a state file changed in Tabula while the session ran, on compact and resume only', async () => {
+    const root = tempDir('tabula-hs1-');
+    const path = 'docs/handoff/state.md';
+    const a = makeRepo(join(root, 'a'), cfg, { [path]: 'v1\n' });
+    const pushA = async (text: string) => {
+      writeFileSync(join(a, ...path.split('/')), text);
+      expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    };
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    const b = join(root, 'b');
+    git(root, 'clone', '-q', a, b);
+    const changed = (v: number) => new RegExp(
+      `^tabula: docs/handoff/state\\.md changed in Tabula while this session was running \\(version ${v}, cli, \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC\\): read it again and build on it; what you remember of it is out of date\\.$`,
+      'm',
+    );
+    const start = await hook(b);
+    expect(start.stdout).toContain('tabula: restored 1 file from Tabula project demo');
+    expect(start.stdout).not.toContain('changed in Tabula');
+
+    await pushA('v2\n');
+    const compact = await hook(b, { source: 'compact' });
+    expect(compact).toMatchObject({ code: 0, stderr: '' });
+    expect(compact.stdout).toMatch(changed(2));
+    expect(compact.stdout).toContain('changed in Tabula while this session was running (version 2');
+    // After the machine line, which comes after the role text.
+    const lines = compact.stdout.trim().split('\n');
+    expect(lines.indexOf(deskLine)).toBeLessThan(lines.findIndex((l) => changed(2).test(l)));
+    expect(readText(b, path)).toBe('v2\n');
+
+    await pushA('v3\n');
+    expect((await hook(b, { source: 'resume' })).stdout).toMatch(changed(3));
+    expect((await hook(b, { source: 'resume' })).stdout).not.toContain('changed in Tabula');
+    await pushA('v4\n');
+    expect((await hook(b, { source: 'startup' })).stdout).not.toContain('changed in Tabula');
+    expect(readText(b, path)).toBe('v4\n');
+  });
+});
+
+describe('tabula pull --hook says when the clone is behind', { timeout: 60_000 }, () => {
+  /** A repository on a bare remote, with two clones of it. */
+  function remoteWithClones() {
+    const root = tempDir('tabula-hb-');
+    const a = makeRepo(join(root, 'a'), cfg);
+    const remote = join(root, 'remote.git');
+    git(root, 'clone', '-q', '--bare', a, remote);
+    const b = join(root, 'b');
+    const c = join(root, 'c');
+    git(root, 'clone', '-q', remote, b);
+    git(root, 'clone', '-q', remote, c);
+    return { a, b, c };
+  }
+
+  it('counts the commits on the upstream after a fetch, and says nothing once the clone is up to date', async () => {
+    const { b, c } = remoteWithClones();
+    writeFileSync(join(c, 'new.txt'), 'new\n');
+    git(c, 'add', '.');
+    git(c, 'commit', '-q', '-m', 'new');
+    git(c, 'push', '-q');
+    const r = await hook(b);
+    expect(r).toMatchObject({ code: 0, stderr: '' });
+    expect(r.ms).toBeLessThan(5000);
+    expect(lastLine(r.stdout)).toBe('tabula: this clone is 1 commits behind origin/main; git pull before you work.');
+    git(b, 'pull', '-q');
+    const after = await hook(b);
+    expect(after.stdout).not.toContain('behind');
+  });
+
+  it('says nothing without an upstream', async () => {
+    const { a } = remoteWithClones();
+    const r = await bare(a);
+    expect(r.stdout).toBe(`${deskLine}\n`);
+  });
+
+  it('waits at most about a second for a remote that never answers', async () => {
+    const sockets = new Set<Socket>();
+    const hang = createServer((s) => void sockets.add(s)); // never writes a byte
+    await new Promise<void>((r) => hang.listen(0, '127.0.0.1', r));
+    try {
+      const { b } = remoteWithClones();
+      git(b, 'remote', 'set-url', 'origin', `http://127.0.0.1:${(hang.address() as AddressInfo).port}/r.git`);
+      git(b, 'branch', '--unset-upstream');
+      const base = await bare(b);
+      git(b, 'branch', '-u', 'origin/main');
+      const hung = await bare(b);
+      expect(hung).toMatchObject({ code: 0, stderr: '' });
+      expect(hung.stdout).toBe(`${deskLine}\n`);
+      expect(hung.ms - base.ms, `${base.ms} ms without a fetch, ${hung.ms} ms with one`).toBeLessThan(1600);
+    } finally {
+      for (const s of sockets) s.destroy();
+      hang.close();
     }
   });
 });

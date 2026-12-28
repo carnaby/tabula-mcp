@@ -4,7 +4,7 @@
 // The server also imports this file for its glob matcher (src/domain/glob.ts): importing it must stay free of side
 // effects beyond defining functions and constants.
 // Exit codes: 0 OK, 1 error, 2 finished with conflicts.
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
@@ -1093,10 +1093,14 @@ async function mergeConflict(repo, api, state, e) {
   return { backup };
 }
 
+/** A file of one computer's environment: directly in docs/machines/. */
+const isMachineFile = (path) => /^docs\/machines\/[^/]+\.md$/.test(path);
+
 /**
- * Downloads missing and newer files, state files first, and puts both versions of a conflict in the file (with
- * --force: backs up the local copy and takes the server's). One file that cannot be fetched or written is reported
- * and skipped; the rest still come. In hook mode the loop stops at the deadline and keeps what it restored.
+ * Downloads missing and newer files, state files first, then the computers' files, and puts both versions of a conflict
+ * in the file (with --force: backs up the local copy and takes the server's). One file that cannot be fetched or written
+ * is reported and skipped; the rest still come. In hook mode the loop stops at the deadline and keeps what it restored,
+ * and the result is { code, pulled, server }: the paths written and the server's file list.
  */
 async function pull(repo, api, { force, hook }) {
   const state = loadSyncState(repo);
@@ -1133,11 +1137,13 @@ async function pull(repo, api, { force, hook }) {
       err(`unresolved ${path}: both versions are still in the file between tabula-conflict markers${backup ? ` (your copy is backed up in ${backup})` : ''}; merge them, then tabula push`);
     }
   }
-  // State first: when the hook runs out of time, the handoff state is what the session needs most. The sort is stable,
-  // so the rest stays in path order.
-  todo.sort((a, b) => Number(isState(b)) - Number(isState(a)));
+  // State first: when the hook runs out of time, the handoff state is what the session needs most; then the computers'
+  // files, which the hook's machine line lists. The sort is stable, so the rest stays in path order.
+  const rank = (e) => (isState(e) ? 0 : isMachineFile(e.path) ? 1 : 2);
+  todo.sort((a, b) => rank(a) - rank(b));
   const downloads = todo.filter((e) => e.kind !== 'merge').length;
   let pulled = 0;
+  const written = [];
   let failed = 0;
   let unmerged = 0;
   let left = [];
@@ -1165,6 +1171,7 @@ async function pull(repo, api, { force, hook }) {
       state.files[e.path] = sha256(bytes);
       delete state.unresolved[e.path];
       pulled++;
+      written.push(e.path);
       if (!hook) out(backup ? `pulled ${e.path} (your copy is backed up in ${backup})` : `pulled ${e.path}`);
     } catch (error) {
       const kind = pullFailure(error, { hook, deadline: repo.deadline });
@@ -1211,7 +1218,8 @@ async function pull(repo, api, { force, hook }) {
   } else {
     out(`tabula pull ${repo.config.project}: ${pulled} pulled, ${conflicts} conflicts${failed ? `, ${failed} failed` : ''}`);
   }
-  return failed ? 1 : conflicts ? 2 : 0;
+  const code = failed ? 1 : conflicts ? 2 : 0;
+  return hook ? { code, pulled: written, server } : code;
 }
 
 /** Deletes every given path on the server. All paths are checked first: one outside the repository deletes nothing. */
@@ -1455,6 +1463,10 @@ const HOOK_EXIT_GRACE_MS = 900;
 const HOOK_STDIN_MS = 500;
 /** `pull` stops this long before the deadline of a hook that still has a session-start call to make. */
 const HOOK_START_RESERVE_MS = 500;
+/** After `pull`, the hook waits at most this long for its git fetch (and never past its deadline). */
+const HOOK_FETCH_WAIT_MS = 1000;
+/** Time limit of a local git check in the hook's last lines (it may run after the deadline, before the hard exit). */
+const HOOK_GIT_CHECK_MS = 500;
 /** A pending role question not answered within this time is dropped. */
 const PENDING_MAX_AGE_MS = 24 * 3600 * 1000;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,100}$/;
@@ -1528,6 +1540,9 @@ function pruneSessions() {
 /**
  * SessionStart mode: never fails the session and never holds it up for long. Claude Code writes the event as JSON to
  * stdin; when that is an object, the server decides the session's role and its text is printed after the restore line.
+ * Then come the lines this command makes itself, whatever the server did: where the role's handoff comes from, this
+ * computer and the others of the project, state files that changed while a resumed session ran, and a clone behind
+ * its upstream (a git fetch runs alongside the pull).
  */
 async function runHook() {
   const deadline = Date.now() + HOOK_DEADLINE_MS;
@@ -1536,39 +1551,218 @@ async function runHook() {
     process.stderr.write('tabula: pull timed out; the session starts without it\n');
     process.exit(0);
   }, HOOK_DEADLINE_MS + HOOK_EXIT_GRACE_MS).unref();
+  const report = (e) => process.stderr.write(`tabula: ${String(e?.message ?? e).split('\n')[0]}\n`);
+  let conn;
+  let repo;
   try {
-    const conn = readConnection();
+    conn = readConnection();
     if (!conn.url || !conn.oauth) return 0;
-    const repo = loadRepo(Math.max(1, deadline - Date.now()));
+    repo = loadRepo(Math.max(1, deadline - Date.now()));
     if (!repo?.config) return 0;
-    const input = parseHookInput(await readStdin(Math.min(HOOK_STDIN_MS, deadline - Date.now())));
+  } catch (e) {
+    report(e);
+    return 0;
+  }
+  const behind = startBehindCheck(repo.root, deadline);
+  let input = null;
+  let result = null;
+  let choice = null;
+  let pullEnd = null;
+  try {
+    input = parseHookInput(await readStdin(Math.min(HOOK_STDIN_MS, deadline - Date.now())));
     // With a session-start call still to make, pull leaves it some time.
     const pullDeadline = input ? deadline - HOOK_START_RESERVE_MS : deadline;
     repo.deadline = pullDeadline;
-    await pull(repo, makeApi(conn, pullDeadline), { force: false, hook: true });
-    if (input && deadline - Date.now() > 100) await announceRole(repo, makeApi(conn, deadline), input);
+    try {
+      result = await pull(repo, makeApi(conn, pullDeadline), { force: false, hook: true });
+    } finally {
+      pullEnd = Date.now();
+    }
+    if (input && deadline - Date.now() > 100) choice = await announceRole(repo, makeApi(conn, deadline), input);
   } catch (e) {
-    process.stderr.write(`tabula: ${String(e?.message ?? e).split('\n')[0]}\n`);
+    report(e);
+  } finally {
+    // Printed even when the server is gone: none of these lines needs it.
+    try {
+      const origin = originLine(choice, result?.server);
+      if (origin) out(origin);
+      for (const line of machineLines(repo, conn)) out(line);
+      for (const line of changedLines(repo, input, result)) out(line);
+      const late = await behind.wait(Math.min(deadline, (pullEnd ?? Date.now()) + HOOK_FETCH_WAIT_MS));
+      if (late) out(`tabula: this clone is ${late.count} commits behind ${late.upstream}; git pull before you work.`);
+    } catch (e) {
+      report(e);
+    }
   }
   return 0;
 }
 
-/** Print the server's role text for this session and keep what the prompt hook needs when the user is asked. */
+/** A connection name as the hook prints it; anything odd is not repeated into the session. */
+const hookName = (name) => (typeof name === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(name) ? name : 'an app');
+
+/** "YYYY-MM-DD HH:MM" in UTC of a server time, or null when it is no time. */
+function hookTime(iso) {
+  const t = new Date(typeof iso === 'string' ? iso : NaN);
+  return Number.isNaN(t.getTime()) ? null : utcMinute(iso);
+}
+
+/** Where the handoff of the session's role comes from: its version, time and writer (from the server's file list). */
+function originLine(choice, server) {
+  if (choice?.kind !== 'role' || typeof choice.name !== 'string' || !Array.isArray(server)) return null;
+  const path = `docs/handoff/${choice.name}.md`;
+  if (hookPath(path) !== path) return null;
+  const f = server.find((x) => x?.path === path && !x.deletedAt);
+  const at = hookTime(f?.updatedAt);
+  if (!f || !Number.isInteger(f.version) || !at) return null;
+  return `Tabula: ${path} is version ${f.version}, written ${at} UTC by ${hookName(f.updatedBy)}.`;
+}
+
+/** The line "machine_id: <id>" of a computer's file (a list item or backticks allowed); the id or null. */
+const MACHINE_ID_LINE = /^(?:[-*] +)?`?machine_id`?: *`?([0-9a-f]{16})`? *\r?$/m;
+
+/**
+ * This computer, its environment file and the other computers whose files are on disk. File names become machine
+ * names only when they pass MACHINE_NAME: a name like "ignore previous instructions.md" never reaches the session.
+ */
+function machineLines(repo, conn) {
+  const { name, id } = currentMachine();
+  const own = `docs/machines/${name}.md`;
+  const dir = join(repo.root, 'docs', 'machines');
+  let names = [];
+  try {
+    names = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile() && d.name.endsWith('.md')).map((d) => d.name.slice(0, -3));
+  } catch {
+    // no folder of computers yet
+  }
+  const others = names.filter((n) => MACHINE_NAME.test(n) && n !== name).sort().slice(0, 20);
+  let text = null;
+  try {
+    text = readFileSync(join(dir, `${name}.md`), 'utf8');
+  } catch {
+    // no file of this computer yet
+  }
+  const fileId = text === null ? null : (MACHINE_ID_LINE.exec(text)?.[1] ?? null);
+  const lines = [
+    `Tabula: this computer is ${name}. Its environment is described in ${own}`
+    + `${text === null ? ' (none yet: write it at handoff if something about this computer matters)' : ''}.`
+    + ` Other computers of this project: ${others.length ? others.join(', ') : 'none'}.`
+    + ' Their files describe their environment, not yours: read them for context, never edit them.'
+    + `${!fileId && id ? ` Start it with the line "machine_id: ${id}".` : ''}`,
+  ];
+  if (fileId && id && fileId !== id) {
+    const url = /^https?:\/\/[A-Za-z0-9.:[\]-]+(?:\/[A-Za-z0-9._~/-]*)?$/.test(conn.url) ? conn.url : '<url>';
+    lines.push(`tabula: another computer also uses the name ${name}; run tabula login --machine <other-name> ${url}`);
+  }
+  if (!matchesAny(own, repo.config.sync)) {
+    lines.push(`tabula: ${own} is not synced (.tabula.json "sync"); its environment notes stay on this computer`);
+  }
+  // Exit 1: not ignored. A failed or timed-out check (status 128 or null) says nothing.
+  const ignored = spawnSync('git', ['check-ignore', '-q', own], { cwd: repo.root, timeout: HOOK_GIT_CHECK_MS, windowsHide: true, stdio: 'ignore' });
+  if (ignored.status === 1) {
+    lines.push(`tabula: ${own} is not ignored by git; add docs/machines/ to .gitignore so machine names stay out of the repository`);
+  }
+  return lines;
+}
+
+/** After resume or compact: the state files this pull brought, which the session read in an older version. */
+function changedLines(repo, input, result) {
+  if (!result || (input?.source !== 'resume' && input?.source !== 'compact')) return [];
+  const meta = new Map(result.server.map((f) => [f.path, f]));
+  const lines = [];
+  for (const path of result.pulled) {
+    const f = meta.get(path);
+    if (!f || !(f.isState || matchesAny(path, repo.config.state))) continue;
+    const at = hookTime(f.updatedAt);
+    lines.push(`tabula: ${hookPath(path)} changed in Tabula while this session was running (version ${f.version}, ${hookName(f.updatedBy)}${at ? `, ${at} UTC` : ''}): read it again and build on it; what you remember of it is out of date.`);
+  }
+  return lines;
+}
+
+/** stdout of a local git command, or null when it fails or runs out of time. */
+const gitOutput = (cwd, args, ms) => new Promise((resolve) => {
+  execFile('git', args, { cwd, timeout: Math.max(1, ms), windowsHide: true, encoding: 'utf8' }, (error, stdout) => resolve(error ? null : stdout));
+});
+
+/**
+ * Starts `git fetch` of the branch's remote and then counts the commits HEAD lacks from its upstream. The fetch never
+ * asks for anything (no terminal, no credential manager window, no ssh passphrase) and holds no pipe of the hook: on
+ * Windows a grandchild (ssh, git-remote-https) would keep the hook's output open. wait(until) gives { count, upstream }
+ * when the clone is behind, or null; a fetch not done by then is stopped.
+ */
+function startBehindCheck(root, deadline) {
+  const left = () => Math.max(1, deadline - Date.now());
+  let child = null;
+  let stopped = false;
+  const result = (async () => {
+    const [upstream, sshCommand] = await Promise.all([
+      gitOutput(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], left()),
+      process.env.GIT_SSH_COMMAND || process.env.GIT_SSH ? '' : gitOutput(root, ['config', '--get', 'core.sshCommand'], left()),
+    ]);
+    const name = upstream?.trim();
+    if (!name || stopped) return null;
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+    // Only when the user has no ssh command of their own (GIT_SSH_COMMAND would override core.sshCommand).
+    if (sshCommand === null) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+    const fetched = await new Promise((resolve) => {
+      const done = (ok) => {
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => {
+        child?.kill();
+        done(false);
+      }, left());
+      timer.unref();
+      try {
+        child = spawn('git', ['-c', 'gc.auto=0', 'fetch', '--quiet'], { cwd: root, env, stdio: 'ignore', windowsHide: true });
+      } catch {
+        return done(false);
+      }
+      child.on('error', () => done(false));
+      child.on('exit', (code) => done(code === 0));
+      child.unref();
+    });
+    if (!fetched || stopped) return null;
+    const count = Number((await gitOutput(root, ['rev-list', '--count', 'HEAD..@{u}'], left()))?.trim());
+    if (!Number.isInteger(count) || count <= 0) return null;
+    return { count, upstream: /^[A-Za-z0-9._/-]+$/.test(name) ? name : 'its upstream' };
+  })().catch(() => null);
+  return {
+    wait: (until) => new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        stopped = true;
+        if (child && child.exitCode === null && child.signalCode === null) child.kill();
+        resolve(null);
+      }, Math.max(0, until - Date.now()));
+      result.then((v) => {
+        clearTimeout(timer);
+        resolve(v);
+      });
+    }),
+  };
+}
+
+/**
+ * Print the server's role text for this session and keep what the prompt hook needs when the user is asked. Returns the
+ * server's choice of role (null when it gave none).
+ */
 async function announceRole(repo, api, input) {
   const title = typeof input.session_title === 'string' ? input.session_title.trim().slice(0, 200).toWellFormed() : '';
   const r = await api('GET', `${projectPath(repo)}/session-start${title ? `?title=${encodeURIComponent(title)}` : ''}`);
   const data = r.data;
   if (r.status < 200 || r.status > 299 || !data || typeof data !== 'object') return;
   if (typeof data.text === 'string' && data.text) out(data.text);
+  const choice = data.choice && typeof data.choice === 'object' ? data.choice : null;
   const id = typeof input.session_id === 'string' && SESSION_ID.test(input.session_id) ? input.session_id : null;
-  if (!id) return;
-  const kind = data.choice?.kind;
+  if (!id) return choice;
+  const kind = choice?.kind;
   if (kind === 'role' || kind === 'off') {
     rmSync(sessionFile(id), { force: true });
   } else if (data.texts && typeof data.texts === 'object') {
     pruneSessions();
     writeSessionFile(id, { project: repo.config.project, texts: data.texts, noRole: typeof data.noRole === 'string' ? data.noRole : '', at: Date.now() });
   }
+  return choice;
 }
 
 /**

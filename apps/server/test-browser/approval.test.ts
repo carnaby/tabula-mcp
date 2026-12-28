@@ -581,22 +581,41 @@ describe('where the button is', () => {
 });
 
 describe('Security in a real browser', () => {
-  it('adds a second passkey', async () => {
+  it('adds a second passkey on one address, with the permission only in memory', async () => {
     await page.goto(`${server.url}/#/security`);
+    const visited: string[] = [];
+    page.on('framenavigated', (frame) => visited.push(frame.url().slice(server.url.length)));
+    const answer = page.waitForResponse((res) => res.url().endsWith('/auth/passkey/add/verify'));
     await click('Add passkey');
-    await click('Confirm with an existing passkey');
-    await page.waitForSelector('body[data-mode="register"] #go');
-    expect(new URL(page.url()).pathname).toMatch(/^\/passkey\/register\//);
-    expect(await countPasskeys(db)).toBe(1);
-    // Another device: the one that already has a passkey here is excluded.
-    await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
-    await addAuthenticator();
+    await page.waitForSelector('body[data-mode="add"]');
     // The page's script listens for the click once the document is ready.
     await page.waitForFunction(() => document.readyState === 'complete');
-    await page.click('#go');
+    expect(await page.$eval('#create', (el) => getComputedStyle(el).display)).toBe('none');
+    await click('Confirm with an existing passkey');
+    await page.waitForSelector('#create-go', { visible: true });
+    await page.waitForSelector('#confirm', { hidden: true });
+    const { token } = (await (await answer).json()) as { token: string };
+    expect(token).toMatch(/^[\w-]{43}$/);
+    const kept = () =>
+      page.evaluate(() => [
+        location.href, document.documentElement.outerHTML, document.cookie, JSON.stringify([window.history.state, { ...localStorage }, { ...sessionStorage }]),
+      ].join());
+    expect(await kept()).not.toContain(token);
+    expect(await countPasskeys(db)).toBe(1);
+
+    // This device has a passkey here already, so it is refused; the same step then works with another device.
+    await click('Create passkey');
+    await eventually(() => texts('#status')).not.toEqual(['Follow your browser to create the passkey…']);
+    await eventually(() => button('Create passkey')).toBe('enabled');
+    expect(await countPasskeys(db)).toBe(1);
+    expect(await kept()).not.toContain(token);
+    await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+    await addAuthenticator();
+    await click('Create passkey');
 
     await page.waitForSelector('.security-card');
     expect(page.url()).toBe(`${server.url}/#/security`);
+    expect(visited).toEqual(['/passkey/add', '/#/security']);
     expect(await countPasskeys(db)).toBe(2);
     await eventually(async () => (await texts('[aria-labelledby="sec-passkeys"] .security-row')).length).toBe(2);
   });

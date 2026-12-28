@@ -85,23 +85,41 @@ describe('registration links', () => {
     expect(await findRegistration(db, first, at(15 * 60_000 + 1, t0))).toBeUndefined();
     const second = await createRegistration(db, 'link', at(1000, t0));
     expect(await findRegistration(db, first, at(2000, t0))).toBeUndefined();
-    const add = await createRegistration(db, 'add', at(3000, t0));
-    expect(await findRegistration(db, second, at(4000, t0))).toBeDefined();
+    const { session } = await createSession(db, { userAgent: undefined, now: t0 });
+    const older = await createRegistration(db, 'add', at(2000, t0), session.id);
+    const add = await createRegistration(db, 'add', at(3000, t0), session.id);
+    expect(await findRegistration(db, second, at(4000, t0))).toMatchObject({ kind: 'link', sessionId: null });
+    expect(await findRegistration(db, older, at(4000, t0))).toBeUndefined();
     const live = (await findRegistration(db, add, at(4000, t0)))!;
+    expect(live).toMatchObject({ kind: 'add', sessionId: session.id });
     expect(await useRegistration(db, live.id, at(5000, t0))).toBe(true);
     expect(await useRegistration(db, live.id, at(6000, t0))).toBe(false);
     expect(await findRegistration(db, add, at(7000, t0))).toBeUndefined();
   });
 
-  it('leave one live link when two are made at once', async () => {
+  it.each(['link', 'add'] as const)('leave one live permission of the kind %s when two are made at once', async (kind) => {
     const now = new Date();
-    // Without a lock both transactions expire the older links before either insert is visible: both stay live.
-    for (let i = 0; i < 5; i++) await Promise.all([createRegistration(db, 'link', now), createRegistration(db, 'link', now)]);
+    const { session } = await createSession(db, { userAgent: undefined, now });
+    const create = () => (kind === 'link' ? createRegistration(db, kind, now) : createRegistration(db, kind, now, session.id));
+    // Without a lock both transactions expire the older ones before either insert is visible: both stay live.
+    for (let i = 0; i < 5; i++) await Promise.all([create(), create()]);
     const live = await db
       .select()
       .from(passkeyRegistrations)
-      .where(and(eq(passkeyRegistrations.kind, 'link'), isNull(passkeyRegistrations.usedAt), gt(passkeyRegistrations.expiresAt, now)));
+      .where(and(eq(passkeyRegistrations.kind, kind), isNull(passkeyRegistrations.usedAt), gt(passkeyRegistrations.expiresAt, now)));
     expect(live).toHaveLength(1);
+  });
+
+  it('to add a passkey need a session and end with it', async () => {
+    const now = new Date();
+    // @ts-expect-error the session is part of the permission
+    await expect(createRegistration(db, 'add', now)).rejects.toThrow();
+    const { session } = await createSession(db, { userAgent: undefined, now });
+    const add = await createRegistration(db, 'add', now, session.id);
+    const link = await createRegistration(db, 'link', now);
+    await deleteSession(db, session.id);
+    expect(await findRegistration(db, add, now)).toBeUndefined();
+    expect(await findRegistration(db, link, now)).toBeDefined();
   });
 });
 
@@ -181,7 +199,10 @@ describe('passkeys', () => {
     expect(cleanPasskeyName('  My   phone ', 'x')).toBe('My phone');
     expect(cleanPasskeyName('', 'Chrome on Windows')).toBe('Chrome on Windows');
     expect(() => cleanPasskeyName('x'.repeat(61), 'x')).toThrow(/60/);
-    expect(() => cleanPasskeyName(`a${String.fromCharCode(0x202e)}b`, 'x')).toThrow(/invisible/);
+    // Direction override, Hangul filler (a letter to Unicode), combining grapheme joiner, variation selector.
+    for (const code of [0x202e, 0x3164, 0x034f, 0xfe0f]) {
+      expect(() => cleanPasskeyName(`a${String.fromCodePoint(code)}b`, 'x'), code.toString(16)).toThrow(/invisible/);
+    }
     const p = (await passkey('k'))!;
     expect((await renamePasskey(db, p.id, 'Laptop')).name).toBe('Laptop');
     await expect(renamePasskey(db, p.id, '   ')).rejects.toMatchObject({ code: 'bad_request' });

@@ -28,6 +28,20 @@ async function apply(files: typeof migrations) {
   for (const m of files) for (const s of m.statements) await client.unsafe(s);
 }
 
+/** Runs the migrator with the migrations up to number `last` only, as the release that had them did. */
+async function migrateUpTo(c: postgres.Sql, last: number) {
+  const old = mkdtempSync(join(tmpdir(), 'tabula-drizzle-'));
+  try {
+    cpSync(DIR, old, { recursive: true });
+    const journalFile = join(old, 'meta', '_journal.json');
+    const journal = JSON.parse(readFileSync(journalFile, 'utf8')) as { entries: { idx: number }[] };
+    writeFileSync(journalFile, JSON.stringify({ ...journal, entries: journal.entries.filter((e) => e.idx <= last) }));
+    await migrate(drizzle({ client: c }), { migrationsFolder: old });
+  } finally {
+    rmSync(old, { recursive: true, force: true });
+  }
+}
+
 beforeAll(async () => {
   const url = new URL(inject('databaseUrl'));
   admin = postgres(url.href, { max: 1, onnotice: () => {} });
@@ -406,14 +420,8 @@ describe('the approved state (migration 0032)', () => {
     const url = new URL(upgradeUrl);
     url.pathname = `/${name}`;
     const c = postgres(url.href, { max: 1, onnotice: () => {} });
-    // The migrations up to 0031, as the previous release had them.
-    const old = mkdtempSync(join(tmpdir(), 'tabula-drizzle-'));
     try {
-      cpSync(DIR, old, { recursive: true });
-      const journalFile = join(old, 'meta', '_journal.json');
-      const journal = JSON.parse(readFileSync(journalFile, 'utf8')) as { entries: { idx: number }[] };
-      writeFileSync(journalFile, JSON.stringify({ ...journal, entries: journal.entries.filter((e) => e.idx <= 31) }));
-      await migrate(drizzle({ client: c }), { migrationsFolder: old });
+      await migrateUpTo(c, 31);
 
       await c`INSERT INTO projects (id, name) VALUES ('alpha', 'Alpha'), ('beta', 'Beta')`;
       const [m] = await c`
@@ -443,7 +451,42 @@ describe('the approved state (migration 0032)', () => {
       expect([...(await c`SELECT status, waiting_on FROM messages`)]).toEqual([{ status: 'waiting', waiting_on: 'author' }]);
       expect([...(await c`SELECT to_status FROM message_events WHERE version = 3`)]).toEqual([{ to_status: 'approved' }]);
     } finally {
-      rmSync(old, { recursive: true, force: true });
+      await c.end();
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    }
+  });
+});
+
+describe('permissions to add a passkey belong to a session (migration 0033)', () => {
+  it('deletes those given without one, keeps the links and requires the session from then on', async () => {
+    const name = 'tabula_upgrade_add_session';
+    await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    const url = new URL(upgradeUrl);
+    url.pathname = `/${name}`;
+    const c = postgres(url.href, { max: 1, onnotice: () => {} });
+    try {
+      await migrateUpTo(c, 32);
+      const [session] = await c`INSERT INTO ui_sessions (token_sha256, expires_at, verified_at) VALUES ('s', now() + interval '1 day', now()) RETURNING id`;
+      for (const kind of ['add', 'link']) {
+        const [r] = await c`INSERT INTO passkey_registrations (kind, token_sha256, expires_at) VALUES (${kind}, ${kind}, now() + interval '15 minutes') RETURNING id`;
+        await c`INSERT INTO webauthn_challenges (challenge_sha256, purpose, registration_id, expires_at) VALUES (${kind}, 'register', ${r!.id}, now() + interval '5 minutes')`;
+      }
+      const linkBefore = await c`SELECT * FROM passkey_registrations WHERE kind = 'link'`;
+
+      await expect(runMigrations(url.href)).resolves.toBeUndefined();
+
+      expect([...(await c`SELECT * FROM passkey_registrations`)]).toEqual([{ ...linkBefore[0], session_id: null }]);
+      expect([...(await c`SELECT challenge_sha256 FROM webauthn_challenges`)]).toEqual([{ challenge_sha256: 'link' }]);
+
+      const insert = (kind: string, sessionId: string | null) =>
+        c`INSERT INTO passkey_registrations (kind, token_sha256, expires_at, session_id) VALUES (${kind}, ${`${kind}-${sessionId}`}, now(), ${sessionId})`;
+      await expect(insert('add', null)).rejects.toThrow(/passkey_registrations_session/);
+      await expect(insert('link', session!.id)).rejects.toThrow(/passkey_registrations_session/);
+      await insert('add', session!.id);
+      await c`DELETE FROM ui_sessions`;
+      expect([...(await c`SELECT kind FROM passkey_registrations`)]).toEqual([{ kind: 'link' }]);
+    } finally {
       await c.end();
       await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
     }

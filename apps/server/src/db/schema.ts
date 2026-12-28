@@ -651,8 +651,13 @@ export const passkeyRegistrations = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     usedAt: timestamp('used_at', { withTimezone: true }),
+    /** The session that signed for adding a passkey: the permission works only there and ends with it. A link has none. */
+    sessionId: uuid('session_id').references(() => uiSessions.id, { onDelete: 'cascade' }),
   },
-  (t) => [uniqueIndex('passkey_registrations_sha256_idx').on(t.tokenSha256)],
+  (t) => [
+    uniqueIndex('passkey_registrations_sha256_idx').on(t.tokenSha256),
+    check('passkey_registrations_session', sql`(${t.kind}::text = 'add') = (${t.sessionId} IS NOT NULL)`),
+  ],
 );
 
 export const webauthnPurpose = pgEnum('webauthn_purpose', ['login', 'register', 'approve', 'add']);

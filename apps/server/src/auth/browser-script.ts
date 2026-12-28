@@ -55,7 +55,7 @@ export const PASSKEY_SCRIPT = String.raw`'use strict';
     return assertion('/auth/passkey/login');
   }
   function add() {
-    return assertion('/auth/passkey/add').then(function (r) { return '/passkey/register/' + r.token; });
+    return assertion('/auth/passkey/add').then(function (r) { return r.token; });
   }
   function register(token, name) {
     return post('/auth/passkey/register/options', { token: token }).then(function (r) {
@@ -83,23 +83,39 @@ export const PASSKEY_SCRIPT = String.raw`'use strict';
       button.disabled = true;
       return;
     }
-    function toNext() { return next; }
-    function run() {
-      button.disabled = true;
-      status(mode === 'register' ? 'Follow your browser to create the passkey…' : 'Waiting for your passkey…');
-      var nameField = document.getElementById('name');
-      var done = mode === 'register' ? register(body.getAttribute('data-token'), nameField ? nameField.value : '').then(toNext)
-        : mode === 'add' ? add() : signIn().then(toNext);
-      done.then(function (url) {
-        status('Done.');
-        location.assign(url);
-      }, function (e) {
-        button.disabled = false;
+    function run(control, waiting, action, done) {
+      control.disabled = true;
+      status(waiting);
+      action().then(done, function (e) {
+        control.disabled = false;
         status(e && e.name === 'NotAllowedError' ? 'Cancelled or timed out. Try again.' : (e && e.message) || 'Something went wrong. Try again.');
       });
     }
-    button.addEventListener('click', run);
-    if (mode === 'signin' && body.getAttribute('data-auto') === '1') run();
+    function finish() {
+      status('Done.');
+      location.assign(next);
+    }
+    function create(control, token) {
+      run(control, 'Follow your browser to create the passkey…', function () {
+        return register(token, document.getElementById('name').value);
+      }, finish);
+    }
+    function confirmed(token) {
+      // The permission lives only in this closure: never in the address, in the page or in storage.
+      var control = document.getElementById('create-go');
+      control.addEventListener('click', function () { create(control, token); });
+      document.getElementById('confirm').hidden = true;
+      document.getElementById('create').hidden = false;
+      document.getElementById('name').focus();
+      status('');
+    }
+    function start() {
+      if (mode === 'register') create(button, body.getAttribute('data-token'));
+      else if (mode === 'add') run(button, 'Waiting for your passkey…', add, confirmed);
+      else run(button, 'Waiting for your passkey…', signIn, finish);
+    }
+    button.addEventListener('click', start);
+    if (mode === 'signin' && body.getAttribute('data-auto') === '1') start();
   });
 })();
 `;

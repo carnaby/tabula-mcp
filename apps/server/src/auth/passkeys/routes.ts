@@ -10,7 +10,7 @@ import { createSession, deviceLabel, markVerified, SESSION_TTL_MS, type UiSessio
 import {
   type AssertionFor, assertionOptions, loginOptions, registrationOptions, verifyAssertion, verifyLogin, verifyRegistration,
 } from './ceremony.js';
-import { createRegistration, findRegistration, type RegistrationKind } from './registrations.js';
+import { createRegistration, findRegistration, type Registration } from './registrations.js';
 import { challengeBinding, cleanPasskeyName, type Passkey } from './store.js';
 
 const MINUTE = 60_000;
@@ -21,23 +21,27 @@ const MAX_LINK_FAILURES = 10;
 const MAX_ASSERTION_OPTIONS = 30;
 
 export type LinkLookup =
-  | { ok: true; registration: { id: string; kind: RegistrationKind } }
+  | { ok: true; registration: Registration }
   | { ok: false; reason: 'too_many_attempts' | 'link_invalid' };
 
 /**
  * Registration links looked up by token, with the per-address limit of spec §7. Only lookups that find nothing count,
  * so the owner using a valid link is never stopped. One instance per app, shared by every route that takes a link.
+ * A permission to add a passkey is found only for the live session that signed for it, which `sessionId` reads; without
+ * that it is the same as an unknown link.
  */
 export class RegistrationLinks {
   private readonly failures = new FixedWindows(MINUTE);
 
   constructor(private readonly db: Db) {}
 
-  async find(req: FastifyRequest, token: string, now: Date): Promise<LinkLookup> {
+  async find(req: FastifyRequest, token: string, now: Date, sessionId?: () => Promise<string | undefined>): Promise<LinkLookup> {
     const key = clientKey(req);
     if (this.failures.count(key, now.getTime()) >= MAX_LINK_FAILURES) return { ok: false, reason: 'too_many_attempts' };
     const registration = await findRegistration(this.db, token, now);
-    if (registration) return { ok: true, registration };
+    if (registration && (registration.kind === 'link' || (sessionId && registration.sessionId === (await sessionId())))) {
+      return { ok: true, registration };
+    }
     this.failures.add(key, now.getTime());
     return { ok: false, reason: 'link_invalid' };
   }
@@ -68,7 +72,7 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
   };
   /** The registration of the link, or undefined once the refusal was sent. */
   const findLink = async (req: FastifyRequest, reply: FastifyReply, token: string, now: Date) => {
-    const found = await links.find(req, token, now);
+    const found = await links.find(req, token, now, async () => (await sessionFromCookie(ctx, req, reply, now))?.session.id);
     if (found.ok) return found.registration;
     if (found.reason === 'too_many_attempts') reply.code(429).header('retry-after', '60').send(LINK_ATTEMPTS);
     else reply.code(400).send(LINK_INVALID);
@@ -86,7 +90,7 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
   /** Answers with the options to sign, within the limit that signing in and adding a passkey share. */
   const sendOptions = async (req: FastifyRequest, reply: FastifyReply, now: Date, issue: () => Promise<PublicKeyCredentialRequestOptionsJSON>) => {
     if (optionCalls.add(clientKey(req), now.getTime()) > MAX_ASSERTION_OPTIONS) {
-      return reply.code(429).header('retry-after', '60').send({ error: 'too_many_requests', message: 'too many sign-in attempts from this address; wait a minute' });
+      return reply.code(429).header('retry-after', '60').send({ error: 'too_many_requests', message: 'too many passkey attempts from this address; wait a minute' });
     }
     return { options: await issue() };
   };
@@ -96,7 +100,7 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
   ): Promise<boolean> => {
     const key = clientKey(req);
     if (failures.count(key, now.getTime()) >= MAX_FAILURES) {
-      reply.code(429).header('retry-after', '60').send({ error: 'too_many_requests', message: 'too many failed sign-ins from this address; wait a minute' });
+      reply.code(429).header('retry-after', '60').send({ error: 'too_many_requests', message: 'too many failed passkey attempts from this address; wait a minute' });
       return false;
     }
     const { response } = parse(z.object({ response: passkeyResponse }), req.body);
@@ -108,7 +112,7 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
   /** The live session of the cookie, however old its passkey check is; undefined once the refusal was sent. */
   const requireSession = async (req: FastifyRequest, reply: FastifyReply, now: Date) => {
     const found = await sessionFromCookie(ctx, req, reply, now);
-    if (!found) reply.code(401).send({ error: 'unauthorized' });
+    if (!found) reply.code(401).send({ error: 'unauthorized', message: 'sign in again' });
     return found?.session;
   };
 
@@ -125,7 +129,7 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
   });
 
   // Adding a passkey: a session is not enough, however fresh, or a script in the signed-in page could register a key of
-  // its own. The signature gives a single-use permission to register one; it neither starts nor refreshes a session.
+  // its own. The signature gives this session a single-use permission to register one; it does not refresh the session.
   app.post('/auth/passkey/add/options', { onRequest: requireOrigin }, async (req, reply) => {
     const now = new Date();
     const session = await requireSession(req, reply, now);
@@ -138,7 +142,7 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
     const session = await requireSession(req, reply, now);
     if (!session) return reply;
     if (!(await acceptSignature(req, reply, now, (response) => verifyAssertion(db, auth, addingIn(session), response, now)))) return reply;
-    return { token: await createRegistration(db, 'add', now) };
+    return { token: await createRegistration(db, 'add', now, session.id) };
   });
 
   app.post('/auth/passkey/register/options', { onRequest: requireOrigin }, async (req, reply) => {
@@ -158,7 +162,9 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
     if (!reg) return reply;
     const passkey = await verifyRegistration(db, auth, { registrationId: reg.id, response: body.response as unknown as RegistrationResponseJSON, name }, now);
     if (!passkey) return reply.code(400).send({ error: 'passkey_rejected', message: 'the passkey could not be registered; try again' });
-    await signIn(req, reply, now);
+    // An added passkey confirms the session that asked for it and never starts one, even if it was signed out just now.
+    if (reg.sessionId !== null) await markVerified(db, reg.sessionId, now);
+    else await signIn(req, reply, now);
     return { ok: true };
   });
 }

@@ -27,7 +27,7 @@ export async function findPasskey(db: Db, credentialId: string): Promise<Passkey
 export function cleanPasskeyName(raw: string, fallback: string): string {
   const name = raw.replace(/\s+/g, ' ').trim() || fallback;
   if ([...name].length > NAME_MAX) throw badRequest(`a passkey name is at most ${NAME_MAX} characters`);
-  if (/[\p{Cc}\p{Cf}]/u.test(name)) throw badRequest('a passkey name may not contain control or invisible characters');
+  if (/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(name)) throw badRequest('a passkey name may not contain control or invisible characters');
   return name;
 }
 

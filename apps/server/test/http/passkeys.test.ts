@@ -81,11 +81,15 @@ describe('passkey registration', () => {
   });
 
   it('refuses a challenge issued for another registration link', async () => {
-    const first = await createRegistration(db, 'add', new Date());
-    const second = await createRegistration(db, 'add', new Date());
+    // One of each kind: a second permission of the same kind would end the first.
+    const { session, token: value } = await createSession(db, { userAgent: 'test', now: new Date() });
+    const first = await createRegistration(db, 'link', new Date());
+    const second = await createRegistration(db, 'add', new Date(), session.id);
     const key = new SoftAuthenticator(TEST_PUBLIC_URL);
     const { options } = (await post('/auth/passkey/register/options', { token: first })).json();
-    const res = await post('/auth/passkey/register/verify', { token: second, name: 'x', response: key.register(options) });
+    const res = await post(
+      '/auth/passkey/register/verify', { token: second, name: 'x', response: key.register(options) }, { cookie: `tabula_session=${value}` },
+    );
     expect(res.json()).toMatchObject({ error: 'passkey_rejected' });
     expect(await db.select().from(passkeys)).toHaveLength(0);
     expect((await db.select().from(passkeyRegistrations)).map((r) => r.usedAt)).toEqual([null, null]);
@@ -119,9 +123,12 @@ describe('passkey sign-in', () => {
     const { key } = await register();
     const at = from(3);
     const { options } = (await post('/auth/passkey/login/options', {}, at)).json();
-    const response = key.login(options);
+    // An authenticator without a counter: only the used challenge can refuse the replay.
+    const response = key.login(options, { counter: 0 });
     expect((await post('/auth/passkey/login/verify', { response }, at)).statusCode).toBe(200);
-    expect((await post('/auth/passkey/login/verify', { response }, at)).statusCode).toBe(400);
+    const replay = await post('/auth/passkey/login/verify', { response }, at);
+    expect(replay.statusCode).toBe(400);
+    expect(replay.json()).toMatchObject({ error: 'passkey_rejected' });
     const forged = { challenge: Buffer.from('not issued by the server').toString('base64url') } as PublicKeyCredentialRequestOptionsJSON;
     expect((await post('/auth/passkey/login/verify', { response: key.login(forged) }, at)).statusCode).toBe(400);
     expect((await signIn(key, at, { origin: 'https://evil.example' })).statusCode).toBe(400);
@@ -185,7 +192,7 @@ describe('passkey sign-in', () => {
     const refused = await post('/auth/passkey/login/options', {}, from(90));
     expect(refused.statusCode).toBe(429);
     expect(refused.headers['retry-after']).toBe('60');
-    expect(refused.json()).toMatchObject({ error: 'too_many_requests' });
+    expect(refused.json()).toEqual({ error: 'too_many_requests', message: 'too many passkey attempts from this address; wait a minute' });
     expect((await post('/auth/passkey/login/options', {}, from(91))).statusCode).toBe(200);
   });
 });
@@ -199,6 +206,15 @@ describe('adding a passkey', () => {
     return res.json().options;
   };
   const addPermissions = async () => (await db.select().from(passkeyRegistrations)).filter((r) => r.kind === 'add');
+  /** The permission to register a passkey, signed by `key` in the session of the cookie. */
+  const permission = async (key: SoftAuthenticator, headers: Headers): Promise<string> => {
+    const res = await post('/auth/passkey/add/verify', { response: key.login(await addOptions(headers)) }, headers);
+    expect(res.statusCode).toBe(200);
+    return res.json().token;
+  };
+  const otherSession = async (): Promise<string> =>
+    `tabula_session=${(await createSession(db, { userAgent: 'other', now: new Date() })).token}`;
+  const LINK_INVALID = { error: 'link_invalid', message: 'this registration link is invalid, used or expired; ask for a new one' };
   /** A request waiting for approval, and the options to sign for approving it. */
   const approvalOptions = async (headers: Headers): Promise<{ id: string; options: Options }> => {
     await seedProject(db, 'alpha');
@@ -211,8 +227,8 @@ describe('adding a passkey', () => {
 
   it('gives the permission only for a signature made for adding, by an existing passkey', async () => {
     const { key, cookie } = await registerPasskey(app, db);
-    const { options } = (await post('/auth/passkey/add/options', {}, { cookie })).json();
-    const response = key.login(options);
+    // An authenticator without a counter: only the used challenge can refuse the replay below.
+    const response = key.login(await addOptions({ cookie }), { counter: 0 });
     const res = await post('/auth/passkey/add/verify', { response }, { cookie });
     expect(res.statusCode).toBe(200);
     const second = new SoftAuthenticator(TEST_PUBLIC_URL);
@@ -220,8 +236,58 @@ describe('adding a passkey', () => {
     const reg = (await post('/auth/passkey/register/options', { token }, { cookie })).json();
     expect((await post('/auth/passkey/register/verify', { token, name: 'Phone', response: second.register(reg.options) }, { cookie })).statusCode).toBe(200);
     expect(await db.select().from(passkeys)).toHaveLength(2);
-    expect((await post('/auth/passkey/add/verify', { response }, { cookie })).statusCode).toBe(400);
+    const replay = await post('/auth/passkey/add/verify', { response }, { cookie });
+    expect(replay.statusCode).toBe(400);
+    expect(replay.json()).toMatchObject({ error: 'passkey_rejected' });
     expect(await addPermissions()).toHaveLength(1);
+  });
+
+  const strangers: [string, number, (cookie: string) => Promise<Headers>][] = [
+    ['without a session', 20, async () => ({})],
+    ['in another session', 21, async () => ({ cookie: await otherSession() })],
+    ['after signing out', 22, async (cookie) => {
+      const res = await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie, origin: TEST_PUBLIC_URL } });
+      expect(res.statusCode).toBe(204);
+      return { cookie };
+    }],
+    ['once its session expired', 23, async (cookie) => {
+      await db.update(uiSessions).set({ expiresAt: new Date(Date.now() - 1000) });
+      return { cookie };
+    }],
+  ];
+  it.each(strangers)('gives a permission that is an invalid link %s', async (_name, n, become) => {
+    const { key, cookie } = await registerPasskey(app, db);
+    const token = await permission(key, { cookie, ...from(n) });
+    const { options } = (await post('/auth/passkey/register/options', { token }, { cookie, ...from(n) })).json();
+    const response = new SoftAuthenticator(TEST_PUBLIC_URL).register(options);
+    const headers = { ...from(n), ...(await become(cookie)) };
+    const answers = [
+      await post('/auth/passkey/register/options', { token }, headers),
+      await post('/auth/passkey/register/verify', { token, name: 'Mine', response }, headers),
+    ];
+    for (const res of answers) {
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual(LINK_INVALID);
+      expect(res.headers['set-cookie']).toBeUndefined();
+    }
+    expect(await db.select().from(passkeys)).toHaveLength(1);
+  });
+
+  it('counts a permission of another session as a failed link, so it cannot be tried without limit', async () => {
+    const { key, cookie } = await registerPasskey(app, db);
+    const token = await permission(key, { cookie, ...from(24) });
+    for (let i = 0; i < 10; i++) expect((await post('/auth/passkey/register/options', { token }, from(24))).statusCode).toBe(400);
+    expect((await post('/auth/passkey/register/options', { token }, from(24))).statusCode).toBe(429);
+    expect((await post('/auth/passkey/register/options', { token }, { cookie, ...from(25) })).statusCode).toBe(200);
+  });
+
+  it('ends the older permission with a new one', async () => {
+    const { key, cookie } = await registerPasskey(app, db);
+    const headers = { cookie, ...from(26) };
+    const first = await permission(key, headers);
+    const second = await permission(key, headers);
+    expect((await post('/auth/passkey/register/options', { token: first }, headers)).json()).toEqual(LINK_INVALID);
+    expect((await post('/auth/passkey/register/options', { token: second }, headers)).statusCode).toBe(200);
   });
 
   it('takes a session of any age and does not refresh it', async () => {
@@ -244,10 +310,7 @@ describe('adding a passkey', () => {
     // The missing or different binding refuses the first two as well; auth-store.test.ts proves the purpose check on its own.
     ['for sign-in', 10, async (key, headers) => key.login((await post('/auth/passkey/login/options', {}, headers)).json().options)],
     ['for an approval', 11, async (key, headers) => key.login((await approvalOptions(headers)).options)],
-    ['for another session', 12, async (key, headers) => {
-      const other = await createSession(db, { userAgent: 'other', now: new Date() });
-      return key.login(await addOptions({ ...headers, cookie: `tabula_session=${other.token}` }));
-    }],
+    ['for another session', 12, async (key, headers) => key.login(await addOptions({ ...headers, cookie: await otherSession() }))],
     ['of an expired challenge', 13, async (key, headers) => {
       const options = await addOptions(headers);
       await db.update(webauthnChallenges).set({ expiresAt: new Date(Date.now() - 1000) });
@@ -258,32 +321,56 @@ describe('adding a passkey', () => {
       const id = key.credentialId.toString('base64url');
       return { ...new SoftAuthenticator(TEST_PUBLIC_URL).login(await addOptions(headers)), id, rawId: id };
     }],
+    ['without user verification', 27, async (key, headers) => key.login(await addOptions(headers), { uv: false })],
+    ['from another origin', 28, async (key, headers) => key.login(await addOptions(headers), { origin: 'https://evil.example' })],
+    ['with a counter that went back', 29, async (key, headers) => {
+      await db.update(passkeys).set({ counter: 5 });
+      return key.login(await addOptions(headers), { counter: 3 });
+    }],
+    ['of a passkey deleted meanwhile', 30, async (key, headers) => {
+      const options = await addOptions(headers);
+      await db.delete(passkeys);
+      return key.login(options);
+    }],
   ];
   it.each(rejected)('refuses a signature %s', async (_name, n, sign) => {
     const { key, cookie } = await registerPasskey(app, db);
     const headers = { cookie, ...from(n) };
     const response = await sign(key, headers);
+    const before = await db.select().from(passkeys);
     const res = await post('/auth/passkey/add/verify', { response }, headers);
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ error: 'passkey_rejected' });
     expect(await addPermissions()).toEqual([]);
-    expect((await db.select().from(passkeys))[0]).toMatchObject({ counter: 0, lastUsedAt: null });
+    expect(await db.select().from(passkeys)).toEqual(before);
+  });
+
+  it('refuses a signature once its session is gone', async () => {
+    const { key, cookie } = await registerPasskey(app, db);
+    const headers = { cookie, ...from(31) };
+    const response = key.login(await addOptions(headers));
+    await db.delete(uiSessions);
+    const res = await post('/auth/passkey/add/verify', { response }, headers);
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'unauthorized', message: 'sign in again' });
+    expect(await addPermissions()).toEqual([]);
   });
 
   it('refuses a request without a session or from another site, even with a valid signature', async () => {
     const { key, cookie } = await registerPasskey(app, db);
     const response = key.login(await addOptions({ cookie, ...from(16) }));
     const api = await issueTestAccessToken(db, { resource: 'api' });
-    const cases: [Headers, number, string][] = [
-      [{}, 401, 'unauthorized'],
-      [{ authorization: `Bearer ${api.value}` }, 401, 'unauthorized'],
-      [{ cookie, origin: 'https://evil.example' }, 403, 'forbidden'],
+    const signInAgain = { error: 'unauthorized', message: 'sign in again' };
+    const cases: [Headers, number, object][] = [
+      [{}, 401, signInAgain],
+      [{ authorization: `Bearer ${api.value}` }, 401, signInAgain],
+      [{ cookie, origin: 'https://evil.example' }, 403, { error: 'forbidden', message: 'cross-origin request refused' }],
     ];
-    for (const [headers, status, error] of cases) {
+    for (const [headers, status, answer] of cases) {
       for (const [url, payload] of [['/auth/passkey/add/options', {}], ['/auth/passkey/add/verify', { response }]] as const) {
         const res = await post(url, payload, { ...from(16), ...headers });
         expect(res.statusCode, url).toBe(status);
-        expect(res.json().error).toBe(error);
+        expect(res.json()).toEqual(answer);
       }
     }
     expect(await addPermissions()).toEqual([]);
@@ -311,13 +398,13 @@ describe('adding a passkey', () => {
     const stranger = new SoftAuthenticator(TEST_PUBLIC_URL);
     for (let i = 0; i < 10; i++) expect((await signIn(stranger, from(19))).statusCode).toBe(400);
     const refused = [
-      await post('/auth/passkey/add/options', {}, { cookie, ...from(18) }),
-      await post('/auth/passkey/add/verify', { response }, { cookie, ...from(19) }),
-    ];
-    for (const res of refused) {
+      [await post('/auth/passkey/add/options', {}, { cookie, ...from(18) }), 'too many passkey attempts from this address; wait a minute'],
+      [await post('/auth/passkey/add/verify', { response }, { cookie, ...from(19) }), 'too many failed passkey attempts from this address; wait a minute'],
+    ] as const;
+    for (const [res, message] of refused) {
       expect(res.statusCode).toBe(429);
       expect(res.headers['retry-after']).toBe('60');
-      expect(res.json()).toMatchObject({ error: 'too_many_requests' });
+      expect(res.json()).toEqual({ error: 'too_many_requests', message });
     }
     expect(await addPermissions()).toEqual([]);
   });
@@ -366,7 +453,7 @@ describe('a failing database', () => {
       const { key } = await register();
       const login = (await call('/auth/passkey/login/options', {})).json();
       expect((await call('/auth/passkey/login/verify', { response: key.login(login.options) })).json()).toEqual({ error: 'internal', message: 'internal error' });
-      const token = await createRegistration(db, 'add', new Date());
+      const token = await createRegistration(db, 'link', new Date());
       const reg = (await call('/auth/passkey/register/options', { token })).json();
       const res = await call('/auth/passkey/register/verify', { token, name: 'x', response: new SoftAuthenticator(TEST_PUBLIC_URL).register(reg.options) });
       expect(res.statusCode).toBe(500);

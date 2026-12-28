@@ -13,7 +13,7 @@ import { homedir, hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.2.0';
+export const VERSION = '2.2.1';
 /** 1 MiB, the server's limit for one file. */
 export const MAX_BYTES = 1048576;
 export const DEFAULT_STATE = ['docs/handoff/*.md', '**/docs/handoff/*.md'];
@@ -370,11 +370,15 @@ function loadRepo(timeout) {
   };
   const sync = list('sync');
   if (!sync?.length) throw new CliError('.tabula.json needs a non-empty "sync" list of glob patterns');
-  const project = raw.project ?? basename(root).toLowerCase();
+  const fromFolder = raw.project === undefined || raw.project === null;
+  const project = fromFolder ? basename(root).toLowerCase() : raw.project;
   if (typeof project !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(project)) {
-    throw new CliError(`"${project}" is not a Tabula project slug; set "project" in .tabula.json`);
+    // The session gets the reason without the name: it is no slug, so it can be any text.
+    throw new ProjectError(`"${project}" is not a Tabula project slug; set "project" in .tabula.json`, fromFolder
+      ? '.tabula.json sets no "project" and the name of this folder is not a project slug; add "project": "<slug>" to it.'
+      : '"project" in .tabula.json is not a project slug.');
   }
-  return { root, gitDir, commonDir, config: { project, sync, state: list('state') ?? DEFAULT_STATE } };
+  return { root, gitDir, commonDir, config: { project, fromFolder, sync, state: list('state') ?? DEFAULT_STATE } };
 }
 
 function openRepo() {
@@ -781,7 +785,12 @@ const projectPath = (repo) => `/api/projects/${encodeURIComponent(repo.config.pr
 async function serverFiles(api, repo) {
   const r = await api('GET', `${projectPath(repo)}/files`);
   if (r.status === 404) {
-    throw new CliError(`Tabula has no project "${repo.config.project}"; create it in the UI or ask the agent to run setup_project`);
+    const { project, fromFolder } = repo.config;
+    const why = '.tabula.json sets no "project", so the name comes from this folder; add "project": "<slug>" to it';
+    throw new ProjectError(
+      `Tabula has no project "${project}"${fromFolder ? `. ${why}, or for a new project` : ';'} create it in the UI or ask the agent to run setup_project`,
+      `Tabula has no project "${project}"${fromFolder ? `. ${why}.` : ', which .tabula.json names.'}`,
+    );
   }
   return ok(r, 'listing files');
 }
@@ -1714,7 +1723,12 @@ async function runHook() {
     process.stderr.write('tabula: pull timed out; the session starts without it\n');
     process.exit(0);
   }, HOOK_DEADLINE_MS + HOOK_EXIT_GRACE_MS).unref();
-  const report = (e) => process.stderr.write(`tabula: ${String(e?.message ?? e).split('\n')[0]}\n`);
+  // Claude Code shows the session only stdout of a hook that exits 0. A wrong project goes there: the session would
+  // otherwise start without its files and role and not know why. The rest (no network, no login) stays on stderr.
+  const report = (e) => {
+    if (e instanceof ProjectError) out(`tabula: ${e.sessionText} No files were restored and no role was given: tell the user.`);
+    else process.stderr.write(`tabula: ${String(e?.message ?? e).split('\n')[0]}\n`);
+  };
   let conn;
   let repo;
   try {
@@ -2136,6 +2150,14 @@ export class CliError extends Error {
   constructor(message, code = 1) {
     super(message);
     this.code = code;
+  }
+}
+
+/** The repository names no usable Tabula project; `sessionText` is the reason as the SessionStart hook tells it. */
+class ProjectError extends CliError {
+  constructor(message, sessionText) {
+    super(message);
+    this.sessionText = sessionText;
   }
 }
 

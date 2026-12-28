@@ -16,7 +16,7 @@ import {
 } from '../domain/thoughts.js';
 import { AmbiguousRefError } from '../domain/records.js';
 import { resolveForUi } from '../domain/ref-targets.js';
-import { claudeMdSection, TABULA_JSON } from '../mcp/snippet.js';
+import { claudeMdSection, tabulaJson } from '../mcp/snippet.js';
 import { recall } from '../domain/recall.js';
 import { DIGEST_BUDGET } from '../domain/tokens.js';
 import { MEMORY_KINDS } from '../domain/validation.js';
@@ -69,7 +69,7 @@ export const apiRoutes: FastifyPluginAsync<{ db: Db; config: Config; store: Medi
   app.get('/projects/:id/snippet', async (req) => {
     const { id } = parse(z.object({ id: z.string() }), req.params);
     await requireProject(db, id);
-    return { text: claudeMdSection(id), tabulaJson: TABULA_JSON };
+    return { text: claudeMdSection(id), tabulaJson: tabulaJson(id) };
   });
 
   // Memories

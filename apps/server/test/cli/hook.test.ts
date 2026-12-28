@@ -268,6 +268,38 @@ describe('tabula pull --hook', { timeout: 60_000 }, () => {
     expect(back.stdout.trim().split('\n')).toEqual([line, deskLine]);
   });
 
+  // Claude Code shows the session only stdout of a hook that exits 0.
+  it('tells the session on stdout that the project does not exist, and that its name came from the folder', async () => {
+    const a = makeRepo(join(tempDir('tabula-h-ghost-'), 'Voice-Live'), { sync: ['docs/**'] });
+    const r = await runCli(['pull', '--hook'], { cwd: a, env: env() });
+    expect(r).toMatchObject({ code: 0, stderr: '' });
+    expect(r.stdout.trim().split('\n')).toEqual([
+      'tabula: Tabula has no project "voice-live". .tabula.json sets no "project", so the name comes from this folder; add "project": "<slug>" to it.'
+      + ' No files were restored and no role was given: tell the user.',
+      deskLine,
+    ]);
+  });
+
+  it('does not blame the folder when .tabula.json names the missing project', async () => {
+    const a = makeRepo(tempDir('tabula-h-named-'), { ...cfg, project: 'ghost' });
+    const r = await runCli(['pull', '--hook'], { cwd: a, env: env() });
+    expect(r).toMatchObject({ code: 0, stderr: '' });
+    expect(r.stdout.trim().split('\n')).toEqual([
+      'tabula: Tabula has no project "ghost", which .tabula.json names. No files were restored and no role was given: tell the user.',
+      deskLine,
+    ]);
+  });
+
+  it('tells the session on stdout, without repeating it, that the folder name cannot be a project', async () => {
+    const a = makeRepo(join(tempDir('tabula-h-odd-'), 'voice_live'), { sync: ['docs/**'] });
+    const r = await runCli(['pull', '--hook'], { cwd: a, env: env() });
+    expect(r).toMatchObject({ code: 0, stderr: '' });
+    expect(r.stdout.trim()).toBe(
+      'tabula: .tabula.json sets no "project" and the name of this folder is not a project slug; add "project": "<slug>" to it.'
+      + ' No files were restored and no role was given: tell the user.',
+    );
+  });
+
   it('exits 0 with one stderr line on a broken .tabula.json', async () => {
     const a = makeRepo(tempDir('tabula-h7-'), cfg);
     writeFileSync(join(a, '.tabula.json'), '{ not json');

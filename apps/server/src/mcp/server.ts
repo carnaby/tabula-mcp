@@ -13,7 +13,7 @@ import { MESSAGE_STATUSES, MESSAGE_TYPES, UPDATE_STATUSES, WAITING_ON } from '..
 import { createProject } from '../domain/projects.js';
 import { MEMORY_KINDS, normalizeModel, validateProjectSlug } from '../domain/validation.js';
 import { SERVER_INSTRUCTIONS, TOOL_DESCRIPTIONS as D } from './descriptions.js';
-import { claudeMdSection, TABULA_JSON } from './snippet.js';
+import { claudeMdSection, tabulaJson } from './snippet.js';
 
 /** Returned by setup_project: the first push uploads everything "sync" matches, so look before it does. */
 const SETUP_NEXT_STEP =
@@ -196,7 +196,7 @@ export function buildMcpServer(ctx: McpContext): McpServer {
           throw badRequest('"global" is not a project to onboard; it holds rules shared by every project. Use the project folder name as the slug.');
         }
         const existing = (await agentListProjects(ctx)).find((p) => p.id === id);
-        const result = { claude_md_section: claudeMdSection(id), tabula_json: TABULA_JSON, next_step: SETUP_NEXT_STEP };
+        const result = { claude_md_section: claudeMdSection(id), tabula_json: tabulaJson(id), next_step: SETUP_NEXT_STEP };
         if (existing) return { created: false, project: existing, ...result };
         const project = await createProject(ctx.db, { id, name: a.name ?? id, description: a.description });
         return { created: true, project, ...result };

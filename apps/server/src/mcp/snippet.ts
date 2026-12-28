@@ -12,8 +12,12 @@ Tabula keeps this project's files that are not in git (handoff state, private sp
 `;
 }
 
-/** The .tabula.json that setup_project and the Setup tab suggest; without "project" the CLI uses the folder name. */
-export const TABULA_JSON = `{
+/**
+ * The .tabula.json that setup_project and the Setup tab suggest. It names the project: without "project" the CLI uses
+ * the folder name, which is wrong in a clone or a git worktree whose folder is called something else.
+ */
+export const tabulaJson = (slug: string): string => `{
+  "project": ${JSON.stringify(slug)},
   "sync": ["docs/**", ".superpowers/sdd/*/progress.md"],
   "state": ["docs/handoff/*.md"]
 }

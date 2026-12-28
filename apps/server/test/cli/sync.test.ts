@@ -953,5 +953,14 @@ describe('tabula history', { timeout: 60_000 }, () => {
     const ghost = await history(a, PATH);
     expect(ghost.code).toBe(1);
     expect(ghost.stderr).toMatch(/Tabula has no project "ghost"/);
+    expect(ghost.stderr).not.toContain('folder');
+  });
+
+  it('says that the name of a missing project came from the folder', async () => {
+    const a = makeRepo(join(tempDir('tabula-ghost-'), 'voice-live'), { sync: ['docs/**'] });
+    const r = await runCli(['status'], { cwd: a, env: env() });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('Tabula has no project "voice-live"');
+    expect(r.stderr).toContain('.tabula.json sets no "project", so the name comes from this folder');
   });
 });

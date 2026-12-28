@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { claudeMdSection, TABULA_JSON } from '../../src/mcp/snippet.js';
+import { claudeMdSection, tabulaJson } from '../../src/mcp/snippet.js';
 
 describe('claudeMdSection', () => {
   it('equals templates/claude-md-snippet.md', () => {
@@ -26,8 +26,8 @@ describe('claudeMdSection', () => {
     expect(s).toContain('With no file in docs/agents/ the role is `acme-agent`.');
   });
 
-  it('suggests a .tabula.json that parses', () => {
-    expect(JSON.parse(TABULA_JSON)).toEqual({ sync: ['docs/**', '.superpowers/sdd/*/progress.md'], state: ['docs/handoff/*.md'] });
+  it('suggests a .tabula.json that parses and names the project, so a clone or worktree in any folder finds it', () => {
+    expect(JSON.parse(tabulaJson('acme'))).toEqual({ project: 'acme', sync: ['docs/**', '.superpowers/sdd/*/progress.md'], state: ['docs/handoff/*.md'] });
   });
 
   it('the claude.ai template reads the state at start and saves thoughts on request', () => {

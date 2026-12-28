@@ -256,7 +256,18 @@ describe('MCP endpoint', () => {
     expect(zero instanceof Error || zero.isError === true).toBe(true);
 
     await deleteFile(db, 'demo', path);
-    for (const args of [{ version: 1 }, { history: true }]) expect(textOf(await read(args))).toMatch(/^404: file "docs\/a\.md" was deleted/);
+    const day = new Date().toISOString().slice(0, 10);
+    expect(textOf(await read({}))).toMatch(/^404: file "docs\/a\.md" was deleted/);
+    // Its kept versions stay readable: the way back to a deleted file's content.
+    const old = await blocks({ version: 1 });
+    expect(old[0]).toMatch(new RegExp(`· version 1 \\(revision\\) · sha256 ${v1.sha256} · 3 characters · file deleted ${day}\\]$`));
+    expect(old.slice(1)).toEqual(['one']);
+    const last = await blocks({ version: 3 });
+    expect(last[0]).toMatch(new RegExp(`· version 3 · sha256 ${v3.sha256} · 5 characters · file deleted ${day}\\]$`));
+    expect(last.slice(1)).toEqual(['three']);
+    const gone = textOf(await read({ history: true })).split('\n');
+    expect(gone[0]).toMatch(new RegExp(`^\\[versions of docs/a\\.md · tabula:[0-9a-f]{8} · file deleted ${day}\\]$`));
+    expect(gone.slice(1).map((l) => l.slice(0, 2))).toEqual(['v3', 'v2', 'v1']);
     await client.close();
   });
 

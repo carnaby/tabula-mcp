@@ -163,8 +163,8 @@ export function parseArgs(argv) {
 }
 
 /**
- * The name of one computer: up to 26 characters, so that "tabula-cli-<name>-NN" fits a connection name. The server
- * imports this rule (src/domain/machines.ts).
+ * The name of one computer: up to 26 characters, so that "tabula-cli-<name>-NN" fits a connection name. Only the CLI
+ * checks it; the server suggests the connection name from the client name the CLI registers ("tabula CLI (<name>)").
  */
 export const MACHINE_NAME = /^[a-z0-9](?:[a-z0-9-]{0,24}[a-z0-9])?$/;
 

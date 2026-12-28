@@ -155,12 +155,16 @@ function chunkEnd(content: string, offset: number): number {
   return end;
 }
 
-/** read_file's header line, which get repeats for a file; `kept` is an earlier version of it. */
-function fileHeader(f: ProjectFile, offset: number, kept?: FileRevision): string {
+/**
+ * read_file's header line, which get repeats for a file; `kept` is an earlier version of it. `deleted`: a version of a
+ * deleted file (read_file reads only those), named as such in the header.
+ */
+function fileHeader(f: ProjectFile, offset: number, kept?: FileRevision, deleted = false): string {
   const v = kept ?? f;
   const revision = kept ? ' (revision)' : '';
   const from = offset > 0 ? ` · from character ${offset}` : '';
-  return `[file ${f.path} · ${refOf(f.id)} · version ${v.version}${revision} · sha256 ${v.sha256} · ${v.content.length} characters${from}]`;
+  const gone = deleted && f.deletedAt ? ` · file deleted ${isoDay(f.deletedAt)}` : '';
+  return `[file ${f.path} · ${refOf(f.id)} · version ${v.version}${revision} · sha256 ${v.sha256} · ${v.content.length} characters${from}${gone}]`;
 }
 
 /** A file as get shows it: like read_file's first part; a deleted file with its last content. */
@@ -310,12 +314,14 @@ async function fileHistory(db: Db, f: ProjectFile): Promise<string> {
   const kept = (await listFileRevisions(db, f.projectId, f.path)).filter((r) => r.version < f.version);
   const lines = [{ ...f, createdAt: f.updatedAt }, ...kept]
     .map((v) => `v${v.version} · ${v.createdAt.toISOString()} · ${v.updatedBy} · ${v.size} B`);
-  return [`[versions of ${f.path} · ${refOf(f.id)}]`, ...lines].join('\n');
+  const gone = f.deletedAt ? ` · file deleted ${isoDay(f.deletedAt)}` : '';
+  return [`[versions of ${f.path} · ${refOf(f.id)}${gone}]`, ...lines].join('\n');
 }
 
 /**
  * The file's text from offset, at most READ_CHUNK characters; the footer names the next offset. `version` reads an
- * earlier kept version (the current number is the file itself), `history` lists the versions instead of the text.
+ * earlier kept version (the current number is the file itself), `history` lists the versions instead of the text. A
+ * deleted file is absent for a plain read; its versions and its history stay readable, marked as deleted.
  */
 export async function agentReadFile(
   ctx: AgentContext, input: { project: string; path: string; offset?: number; version?: number; history?: boolean },
@@ -323,7 +329,9 @@ export async function agentReadFile(
   const { version, history } = input;
   if (history && version !== undefined) throw badRequest('pass either version or history, not both');
   const f = await getFile(ctx.db, input.project, input.path);
-  if (f.deletedAt) throw notFound(`file "${f.path}" was deleted in project "${input.project}"; call list_files for the current files`);
+  if (f.deletedAt && !history && version === undefined) {
+    throw notFound(`file "${f.path}" was deleted in project "${input.project}"; call list_files for the current files, or read_file with history: true for its kept versions`);
+  }
   if (history) return { header: await fileHistory(ctx.db, f) };
   if (version !== undefined && version > f.version) throw notFound(`version ${version} of "${f.path}" does not exist`);
   const kept = version === undefined || version === f.version
@@ -334,7 +342,7 @@ export async function agentReadFile(
   const total = content.length;
   if (offset > 0 && offset >= total) return { header: `[offset ${offset} is past the end of the file (${total} characters)]` };
   const end = chunkEnd(content, offset);
-  const header = fileHeader(f, offset, kept);
+  const header = fileHeader(f, offset, kept, true);
   const text = content.slice(offset, end);
   if (end === total) return { header, text };
   const same = kept ? `, version: ${kept.version}` : '';

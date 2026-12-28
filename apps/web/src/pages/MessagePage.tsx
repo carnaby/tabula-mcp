@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
 import { statedModel, TimeAgo } from '../features/common';
 import { CopyRefButton } from '../features/CopyRefButton';
@@ -47,7 +47,7 @@ function actionsFor(m: MessageDetail): { value: Action | ''; label: string }[] {
     ];
   }
   return [
-    { value: 'reply', label: m.status === 'approved' ? 'Reply and withdraw the approval' : 'Keep the status' },
+    { value: 'reply', label: m.status === 'approved' || m.approval ? 'Reply and withdraw the approval' : 'Keep the status' },
     ...(m.status !== 'in_progress' ? [{ value: 'in_progress' as const, label: 'In progress' }] : []),
     ...(m.waiting_on !== 'author' ? [{ value: 'wait_author' as const, label: 'Waiting for you' }] : []),
     ...(m.waiting_on !== 'sender' && !noSenderProject ? [{ value: 'wait_sender' as const, label: 'Waiting for the sender' }] : []),
@@ -56,10 +56,10 @@ function actionsFor(m: MessageDetail): { value: Action | ''; label: string }[] {
   ];
 }
 
-function eventText(e: MessageEvent): string {
+function eventText(e: MessageEvent): ReactNode {
   if (e.version === 1) return 'sent the message';
   if (!e.to_status) return 'replied';
-  if (e.to_status === 'approved') return `approved the request (version ${e.version - 1}) with passkey ${e.passkey}`;
+  if (e.to_status === 'approved') return <>approved the request (version {e.version - 1}) with passkey <HiddenText text={e.passkey ?? ''} /></>;
   const target = e.to_status === 'waiting' && e.waiting_on ? `waiting for ${MESSAGE_WAITING_LABEL[e.waiting_on]}` : MESSAGE_STATUS_LABEL[e.to_status].toLowerCase();
   return `changed the status to ${target}`;
 }
@@ -104,7 +104,8 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
   const action: Action | '' = chosen ?? (closed ? '' : 'reply');
   const canSend = action === 'reply' || action === 'rejected' ? !!text : action !== '';
   const approvable = isApprovable(m);
-  const canApprove = action === 'reply' && !read.changed && formatted.size === 0;
+  // While the message loads (after an own save too) the version on screen may be an old one, which cannot be approved.
+  const canApprove = action === 'reply' && !read.changed && formatted.size === 0 && !loaded.loading;
 
   /** The version on screen and the typed text: what a change applies to and, for an approval, what the passkey signs. */
   const seen = { expected_version: m.version, ...(text && { reply: text }) };

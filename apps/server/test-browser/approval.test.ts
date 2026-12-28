@@ -22,6 +22,8 @@ const LOST = 'The answer was lost, so it is not known whether the request was ap
 const CHANGED = 'The message changed meanwhile. Look at it again; your text is kept.';
 const EXACT_VIEW = 'Switch every text back to the exact view before you approve.';
 const WITHDRAWS = 'Any reply withdraws the approval.';
+const WITHDRAWS_WORK = 'Your reply withdraws the approval. The agent learns it when it next reads or writes the message.';
+const HANGUL_FILLER = String.fromCodePoint(0x3164);
 const ZERO_WIDTH_SPACE = String.fromCodePoint(0x200b);
 const RIGHT_TO_LEFT_OVERRIDE = String.fromCodePoint(0x202e);
 
@@ -129,7 +131,7 @@ const writeNote = (text: string) => page.type('.message-reply textarea', text);
 const note = () => page.$eval('.message-reply textarea', (el) => (el as HTMLTextAreaElement).value);
 const texts = (selector: string) => page.$$eval(selector, (els) => els.map((el) => el.textContent ?? ''));
 const toasts = () => texts('.t-toast__msg');
-/** Closes the one toast as a person would: until it goes away by itself, it can lie over the buttons of the page. */
+/** Closes the one toast as a person would, with its own button. */
 const dismissToast = async () => {
   await click('Dismiss');
   await eventually(toasts).toEqual([]);
@@ -265,6 +267,8 @@ describe('approving a request with a passkey in a real browser', () => {
     await cancelPrompt();
 
     await eventually(toasts).toEqual(['Nothing was approved.']);
+    // Nothing succeeded, so the toast has the neutral icon (a circle), not a check mark.
+    expect(await page.$$eval('.t-toast > .t-icon circle', (els) => els.length)).toBe(1);
     expect(await note()).toBe(NOTE);
     expect(await button(APPROVE)).toBe('enabled');
     expect(await stateOf(m)).toEqual(UNTOUCHED);
@@ -310,6 +314,25 @@ describe('an approval covers only what the owner has seen', () => {
     expect(await stateOf(m)).toEqual({ ...UNTOUCHED, version: 3 });
     expect(await note()).toBe(NOTE);
     expect(await button(APPROVE)).toBe('disabled');
+  });
+
+  it('waits for the message after an own save', async () => {
+    const m = await newProposal();
+    await open(m);
+    const reload = await holdFirst((req) => req.method() === 'GET' && req.url().endsWith(`/api/messages/${m.id}`));
+    await writeNote('Two things first.');
+    await click('Save');
+    await reload.held;
+    // The answer to the save is here and the page still shows the version before it.
+    await eventually(note).toBe('');
+    expect(await history()).not.toContain('Two things first.');
+    await eventually(() => button(APPROVE)).toBe('disabled');
+    await reload.release();
+    await eventually(() => button(APPROVE)).toBe('enabled');
+    await click(APPROVE);
+    await eventually(alerts).toContain('(version 3)');
+    expect(await approvalsOf(m)).toMatchObject([{ version: 4 }]);
+    expect(await toasts()).toEqual([]);
   });
 
   it('asks to read a change first', async () => {
@@ -531,9 +554,9 @@ describe('a failed approval keeps the note and the button', () => {
 
 describe('where the button is', () => {
   /** An approval as the server stores it, without the browser. */
-  const approved = async (title: string) => {
+  const approved = async (title: string, name = 'Phone') => {
     const m = await newProposal(title);
-    return approveMessage(db, m.id, { expectedVersion: m.version, reply: null, passkey: { name: 'Phone', credentialId: 'phone' } });
+    return approveMessage(db, m.id, { expectedVersion: m.version, reply: null, passkey: { name, credentialId: 'phone' } });
   };
 
   it('only on a request that nobody works on yet', async () => {
@@ -569,14 +592,59 @@ describe('where the button is', () => {
     expect(await alerts()).toBe('');
   });
 
-  it('the banner stays while the approved work runs, where a reply withdraws nothing', async () => {
+  it('under a toast it still takes the click', async () => {
+    const message = 'too many approval attempts from this address; wait a minute';
+    await page.setViewport({ width: 480, height: 700 });
+    const m = await newProposal();
+    await open(m);
+    await interceptFirst(isOptions, (req) =>
+      req.respond({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'too_many_requests', message }) }));
+    await click(APPROVE);
+    await eventually(toasts).toEqual([message]);
+    await eventually(() => button(APPROVE)).toBe('enabled');
+    // The middle of the button once it is under the toast, which has finished moving.
+    const point = await page.evaluate(async (text) => {
+      const toast = document.querySelector('.t-toast')!;
+      await Promise.all(toast.getAnimations().map((a) => a.finished));
+      const approve = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!;
+      const middle = (r: DOMRect) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
+      // Room to scroll: the button is near the end of the page.
+      document.body.style.paddingBottom = '400px';
+      window.scrollBy(0, middle(approve.getBoundingClientRect()).y - middle(toast.getBoundingClientRect()).y);
+      const { x, y } = middle(approve.getBoundingClientRect());
+      const over = toast.getBoundingClientRect();
+      return { x, y, covered: x > over.left && x < over.right && y > over.top && y < over.bottom };
+    }, APPROVE);
+    expect(point.covered).toBe(true);
+    await page.mouse.click(point.x, point.y);
+    await eventually(alerts).toContain('(version 2)');
+    expect(await approvalsOf(m)).toHaveLength(1);
+  });
+
+  it('the banner marks hidden characters in the name of the passkey, and so does the history', async () => {
+    const name = `Ph${HANGUL_FILLER}one`;
+    await open(await approved('Agreed', name));
+    const marks = (selector: string) => page.$$eval(`${selector} .hidden-char`, (els) => els.map((el) => el.getAttribute('data-code')));
+    expect(await marks('.t-alert')).toEqual(['U+3164']);
+    expect(await marks('.message-history')).toEqual(['U+3164']);
+    expect(await alerts()).toContain(`with passkey ${name} (version 2).`);
+    expect(await history()).toContain(`approved the request (version 2) with passkey ${name}`);
+  });
+
+  it('the banner stays while the approved work runs, until the owner replies', async () => {
     const m = await approved('Agreed');
     await open(m);
     expect(await alerts()).toContain(`with passkey Phone (version 2). ${WITHDRAWS}`);
     const started = await agentUpdates(await approved('Agreed and started'), { status: 'in_progress' });
     await open(started);
-    expect(await alerts()).toContain('with passkey Phone (version 2).');
+    expect(await alerts()).toContain(`with passkey Phone (version 2). ${WITHDRAWS_WORK}`);
     expect(await alerts()).not.toContain(WITHDRAWS);
+    expect((await texts('select[aria-label="Status"] option'))[0]).toBe('Reply and withdraw the approval');
+    await writeNote('Stop, not like this.');
+    await click('Save');
+    await eventually(alerts).not.toContain('Approved by you');
+    expect(await stateOf(started)).toEqual({ status: 'waiting', waitingOn: 'author', version: 5 });
+    await eventually(() => button(APPROVE)).toBe('enabled');
   });
 });
 

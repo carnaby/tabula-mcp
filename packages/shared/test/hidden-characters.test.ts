@@ -21,6 +21,12 @@ const marked: Array<[string, string, string[]]> = [
   ['left-to-right isolate', `a${cp(0x2066)}b`, ['U+2066']],
   ['line separator', `a${cp(0x2028)}b`, ['U+2028']],
   ['byte order mark', `${cp(0xfeff)}a`, ['U+FEFF']],
+  ['en space', `a${cp(0x2002)}b`, ['U+2002']],
+  ['hair space', `a${cp(0x200a)}b`, ['U+200A']],
+  ['narrow no-break space', `a${cp(0x202f)}b`, ['U+202F']],
+  ['ideographic space', `a${cp(0x3000)}b`, ['U+3000']],
+  ['Ogham space mark', `a${cp(0x1680)}b`, ['U+1680']],
+  ['blank Braille pattern', `a${cp(0x2800)}b`, ['U+2800']],
   ['Hangul filler', `a${cp(0x3164)}b`, ['U+3164']],
   ['tag character', `a${cp(0xe0041)}`, ['U+E0041']],
   ['supplementary variation selector', `a${cp(0xe0100)}`, ['U+E0100']],
@@ -34,6 +40,9 @@ const marked: Array<[string, string, string[]]> = [
 const plain: Array<[string, string]> = [
   ['empty text', ''],
   ['accented letters', 'áčďžô'],
+  ['ordinary spaces', ' a  b '],
+  ['no-break space', `10${cp(0xa0)}km`],
+  ['Braille letters', cp(0x2801)],
   ['line feed and tab', `a${cp(0xa)}${cp(0x9)}b`],
   ['CR LF', `a${cp(0xd)}${cp(0xa)}b`],
   ['emoji', cp(0x1f600)],
@@ -55,6 +64,12 @@ describe('splitHidden', () => {
   it.each(plain)('leaves %s unmarked', (_name, text) => {
     expect(hiddenCharacters(text)).toEqual([]);
     expect(exact(text)).toBe(text);
+  });
+
+  it('marks every space separator but the ordinary and the no-break space', () => {
+    const spaces = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter((c) => /\p{Zs}/u.test(c));
+    expect(spaces.filter((c) => hiddenCharacters(c).length === 0)).toEqual([cp(0x20), cp(0xa0)]);
+    expect(spaces.length).toBeGreaterThan(10);
   });
 
   it('gives each hidden character a part of its own', () => {

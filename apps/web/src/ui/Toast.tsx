@@ -24,7 +24,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div className="t-toasts" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={cx('t-toast', t.tone === 'danger' && 't-toast--danger')} role={t.tone === 'danger' ? 'alert' : 'status'}>
-            <Icon name={t.tone === 'danger' ? 'alert' : 'check'} />
+            <Icon name={t.tone === 'danger' ? 'alert' : 'info'} />
             <div className="t-toast__msg">{t.message}</div>
             {t.action && (
               <Button size="sm" onClick={() => { t.action!.run(); dismiss(t.id); }}>{t.action.label}</Button>

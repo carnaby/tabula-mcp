@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import type { MessageApproval, MessageDetail, MessageStatus } from '../../types';
 import { Alert, Button } from '../../ui';
 import { TimeAgo } from '../common';
+import { HiddenText } from './HiddenText';
 import { senderText } from './sender';
 import type { ReadVersion } from './useApproval';
 
@@ -13,8 +14,10 @@ export const isApprovable = (m: MessageDetail): boolean => m.type === 'request' 
 export function ApprovalBanner({ approval, status }: { approval: MessageApproval; status: MessageStatus }) {
   return (
     <Alert>
-      Approved by you <TimeAgo iso={approval.at} /> with passkey {approval.passkey} (version {approval.version}).
-      {status === 'approved' && ' Any reply withdraws the approval.'}
+      Approved by you <TimeAgo iso={approval.at} /> with passkey <HiddenText text={approval.passkey} /> (version {approval.version}).{' '}
+      {status === 'approved'
+        ? 'Any reply withdraws the approval.'
+        : 'Your reply withdraws the approval. The agent learns it when it next reads or writes the message.'}
     </Alert>
   );
 }

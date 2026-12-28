@@ -98,10 +98,17 @@ describe('MCP endpoint', () => {
     const client = await connect('/mcp', bearer);
     const { tools } = await client.listTools();
     const desc = (name: string) => tools.find((t) => t.name === name)!.description!;
-    for (const part of ['approval.version', 'approval.at', 'is not an approval']) expect(desc('get_message')).toContain(part);
+    for (const part of [
+      'to do exactly what the message and its replies said up to approval.version and what approval.note says; where they differ, the note wins; nothing added later is approved.',
+      'approval.at', 'is not an approval',
+      'Start only after your own update_message from approved to in_progress succeeded in this session; if it is in_progress and you did not set it in this session, someone else has the work: do not start it.',
+      'Read the message again before a step that cannot be undone: if approval is null by then, stop.',
+    ]) expect(desc('get_message')).toContain(part);
     expect(desc('get_message')).toContain('the message or its replies refer to');
-    expect(desc('get_message')).toContain('do not start it again');
-    expect(desc('update_message')).toContain('withdraws the approval');
+    for (const part of [
+      'Before you start approved work set in_progress; if that fails, do not start and read the message again',
+      'withdraws the approval and it waits for the author again. A reply of the owner withdraws it during the work too.',
+    ]) expect(desc('update_message')).toContain(part);
     expect(desc('update_message')).toContain('while the message is still approved');
     expect(desc('list_messages')).toContain('waiting, approved');
     await client.close();

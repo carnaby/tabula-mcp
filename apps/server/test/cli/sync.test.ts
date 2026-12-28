@@ -842,6 +842,28 @@ describe('tabula history', { timeout: 60_000 }, () => {
     expect(readdirSync(join(a, '.git')).filter((n) => n.startsWith('tabula-pull-'))).toEqual([]);
   });
 
+  it('backs up unpushed local work before --output restores a version over it', async () => {
+    const a = await pushed();
+    symlinkSync(join(a, 'docs'), join(a, 'alias'), 'junction');
+    const targets = [PATH, 'alias/plán.md'];
+    if (process.platform === 'win32') targets.push('DOCS/Plán.md');
+    for (const target of targets) {
+      const edit = `unpushed edit before ${target}\r\n`;
+      writeFile(a, PATH, edit);
+      const r = await history(a, PATH, '1', '--output', target);
+      expect(r.code, r.stderr).toBe(0);
+      expect(readFileSync(join(a, ...PATH.split('/')))).toEqual(Buffer.from(v1, 'utf8'));
+      const backup = /^your copy is backed up in (.+)$/m.exec(r.stderr)?.[1];
+      expect(backup, target).toMatch(/^\.git\/tabula-backup\//);
+      expect(readText(a, backup!)).toBe(edit);
+    }
+    // Nothing to lose: the same bytes, or no local file.
+    expect((await history(a, PATH, '1', '--output', PATH)).stderr).toBe('');
+    rmSync(join(a, ...PATH.split('/')));
+    expect((await history(a, PATH, '1', '--output', PATH)).stderr).toBe('');
+    expect(readText(a, PATH)).toBe(v1);
+  });
+
   it('refuses --output onto another synced file, however the target is spelled', async () => {
     const a = await pushed();
     writeFile(a, 'docs/other.md', 'keep me\n');

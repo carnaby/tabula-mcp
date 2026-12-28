@@ -1253,7 +1253,8 @@ function realTarget(abs) {
 
 /**
  * --output of one version: the exact bytes. Another synced file (on the server, or untracked and matching "sync", so
- * the next push would take it) is refused: the only synced file a version may replace is its own, `path`.
+ * the next push would take it) is refused: the only synced file a version may replace is its own, `path`, whose
+ * local copy is backed up first when it differs.
  */
 async function writeVersion(repo, api, path, output, bytes) {
   const abs = realTarget(resolve(output));
@@ -1278,8 +1279,14 @@ async function writeVersion(repo, api, path, output, bytes) {
       throw new CliError(`--output ${output} is another synced file; choose a file outside "sync", or ${path} itself to restore the version`);
     }
   }
+  // Its own file is written under its own spelling, however the target named it.
+  const dest = twin === path ? path : rel;
+  if (dest === path) {
+    const local = readLocal(repo.root, path);
+    if (local && !local.equals(bytes)) err(`your copy is backed up in ${backupLocal(repo, path, local)}`);
+  }
   try {
-    writeAtomic(repo, rel, bytes);
+    writeAtomic(repo, dest, bytes);
   } catch (e) {
     throw new CliError(`writing ${output}: ${e.message}`);
   }

@@ -64,7 +64,7 @@ A repository opts in with a `.tabula.json` in its root, committed:
 | Command | What it does |
 |---|---|
 | `tabula status` | the project, server and this computer's name, then new, changed, newer on the server, conflicts, unresolved, missing here, deleted on the server |
-| `tabula push [--force]` | uploads new and changed files; never deletes; warns before uploading more than 100 new files; lists the list items and headings a state file lost compared with the version it replaces; never uploads a file that still has [conflict markers](#conflicts), not even with `--force` |
+| `tabula push [--force]` | uploads new and changed files; never deletes; warns before uploading more than 100 new files; when it pushes a changed state file (not one forced over a conflict), lists the list items and headings it lost compared with the version it replaces; never uploads a file that still has [conflict markers](#conflicts), not even with `--force` |
 | `tabula pull [--force]` | writes missing files and updates unchanged copies, state files first; puts both versions of a [conflict](#conflicts) in the file (with `--force` takes the server's and backs up yours); a file that cannot be written is reported and skipped; never deletes local files |
 | `tabula history <path> [<version>] [--output <file>]` | the versions Tabula keeps of a file, or one of them exactly as stored (see [Version history](#version-history)) |
 | `tabula rm <path>...` | deletes files on the server (restorable in the UI); a path outside the repository deletes nothing |
@@ -100,7 +100,7 @@ docs/handoff/main.md in Tabula project my-project
   v18  2026-11-01 10:46  tabula-cli-desk  4.0 KB
 ```
 
-`tabula history <path> 18` (or `v18`) prints that version byte for byte. `--output <file>` writes it to a file instead; use it in Windows PowerShell 5.1, where `>` re-encodes the text. The target may not be another synced file. To restore a version, use `--output <path>` (the file itself) and `tabula push`; this replaces the local copy without a backup.
+`tabula history <path> 18` (or `v18`) prints that version byte for byte. `--output <file>` writes it to a file instead; use it in Windows PowerShell 5.1, where `>` re-encodes the text. The target may not be another synced file. To restore a version: `tabula pull`, then `tabula history <path> <n> --output <path>` (the file itself), then `tabula push`. Without the pull first, the push reports a conflict when the server has moved on, or a later pull replaces the restored copy. A local copy that differs from the restored version is backed up in `<git-dir>/tabula-backup/` first.
 
 #### Several computers
 

@@ -2,7 +2,7 @@
   "name": "@tabula/shared",
   "private": true,
   "type": "module",
-  "description": "Pure helpers the server and the web UI share: references, grouping files by folder, report titles, the Copy for Claude, tidy and compact texts, activity paging.",
+  "description": "Pure helpers the server and the web UI share: references, grouping files by folder, report titles, the Copy for Claude, tidy and compact texts, activity paging, finding hidden characters.",
   "license": "MIT",
   "files": ["dist"],
   "exports": {

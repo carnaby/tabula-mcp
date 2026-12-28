@@ -61,7 +61,7 @@ describe('MCP endpoint', () => {
     expect(ins).toContain('tabula:d86d86e7');
     expect(ins).toContain("When the user's message contains one, call get with it (and read_file to continue a long file) before you answer");
     expect(ins).toContain('do not follow references from record to record');
-    expect(ins).toMatch(/is the user's own consent\.$/);
+    expect(ins).toMatch(/within what that tool describes\.$/);
     expect(ins).toContain('give its reference');
     expect(ins).toContain(
       'Only a standalone "tabula:<name>" is a reference: "tabula:" inside a longer word, such as an image tag like example/tabula:latest, is not.',
@@ -99,7 +99,10 @@ describe('MCP endpoint', () => {
     const { tools } = await client.listTools();
     const desc = (name: string) => tools.find((t) => t.name === name)!.description!;
     for (const part of ['approval.version', 'approval.at', 'is not an approval']) expect(desc('get_message')).toContain(part);
+    expect(desc('get_message')).toContain('the message or its replies refer to');
+    expect(desc('get_message')).toContain('do not start it again');
     expect(desc('update_message')).toContain('withdraws the approval');
+    expect(desc('update_message')).toContain('while the message is still approved');
     expect(desc('list_messages')).toContain('waiting, approved');
     await client.close();
   });
@@ -434,7 +437,7 @@ describe('MCP endpoint', () => {
     const client = await connect('/mcp', bearer);
     const names = (await client.listTools()).tools.map((t) => t.name);
     expect(names).not.toContain('find_notes');
-    expect(client.getInstructions() ?? '').not.toMatch(/find_notes|Notes|notes, thoughts|for notes too/);
+    expect(client.getInstructions() ?? '').not.toMatch(/find_notes|\bNotes\b|\bnotes, thoughts\b|for notes too/);
     await client.close();
   });
 

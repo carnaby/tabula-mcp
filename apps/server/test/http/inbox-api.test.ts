@@ -6,7 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import { authenticateMessageToken, createMessageToken, listMessageTokens, revokeMessageToken } from '../../src/domain/message-tokens.js';
-import { createMessage, getMessage, listMessageEvents, type Message, updateMessage } from '../../src/domain/messages.js';
+import { approveMessage, createMessage, getMessage, listMessageEvents, type Message, updateMessage } from '../../src/domain/messages.js';
 import { buildApp } from '../../src/http/app.js';
 import { seedProject, TEST_PUBLIC_URL, TEST_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
 import { signedInCookie } from '../oauth-flow.js';
@@ -194,6 +194,20 @@ describe('what the narrow token opens', () => {
     const waiting = await call('PATCH', `${base}/${message.id}`, { expected_version: 2, status: 'waiting', waiting_on: 'author' });
     expect(waiting.json()).toMatchObject({ status: 'waiting', waiting_on: 'author', version: 3 });
     expect((await listMessageEvents(db, message.id))[1]).toMatchObject({ actor: 'token:reader', source: 'agent', reply: 'Checking' });
+  });
+
+  it('cannot approve', async () => {
+    const res = await call('PATCH', `${base}/${message.id}`, { expected_version: 1, status: 'approved' });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ message: 'only the author approves, in the web UI with a passkey' });
+    expect(await getMessage(db, message.id)).toMatchObject({ status: 'new', version: 1 });
+  });
+
+  it('reads an approval in the detail, without the credential id', async () => {
+    await approveMessage(db, message.id, { expectedVersion: 1, reply: 'Go', passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    const res = await call('GET', `${base}/${message.id}`);
+    expect(res.json()).toMatchObject({ status: 'approved', approval: { version: 1, by: 'author', passkey: 'Phone', note: 'Go' } });
+    expect(res.body).not.toContain('cred-1');
   });
 
   it('answers a stale version with 409', async () => {

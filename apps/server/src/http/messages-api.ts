@@ -61,7 +61,8 @@ export const messageRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db })
     return messageSummaryView(await updateMessage(db, id, toMessagePatch(parse(messagePatchBody, req.body)), { ...apiEditor(req), access: 'full' }));
   });
 
-  app.delete('/messages/:id', async (req, reply) => {
+  // Deleting destroys the history, approvals included, so agents with a full token cannot do it.
+  app.delete('/messages/:id', { preHandler: requirePerson }, async (req, reply) => {
     await deleteMessage(db, parse(idParams, req.params).id);
     return reply.code(204).send();
   });

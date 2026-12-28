@@ -207,7 +207,7 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
           <Field label="Reply">
             {(fid) => <Textarea id={fid} rows={4} value={reply} disabled={!!busy} onChange={(e) => setReply(e.target.value)} />}
           </Field>
-          {approvable && <ApprovalNotices m={m} note={text} read={read} formatted={formatted.size > 0} />}
+          {approvable && <ApprovalNotices m={m} note={text} read={read} formatted={formatted.size > 0} busy={!!busy} />}
           <div className="message-reply__actions">
             <Select
               aria-label="Status"

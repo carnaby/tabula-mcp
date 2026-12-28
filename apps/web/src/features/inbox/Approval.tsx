@@ -26,7 +26,9 @@ const hiddenCodes = (texts: string[]): string => [...new Set(texts.flatMap((t) =
  * What the owner should know before approving, because an approval covers exactly what they saw: characters they cannot
  * see (agents receive them), a change they have not read and a view that can leave parts out.
  */
-export function ApprovalNotices({ m, note, read, formatted }: { m: MessageDetail; note: string; read: ReadVersion; formatted: boolean }) {
+export function ApprovalNotices({
+  m, note, read, formatted, busy,
+}: { m: MessageDetail; note: string; read: ReadVersion; formatted: boolean; busy: boolean }) {
   // The message can be long, and the page renders again with every key typed into the note.
   const inMessage = useMemo(() => hiddenCodes([senderText(m), m.title, m.body, ...m.events.map((e) => e.reply ?? '')]), [m]);
   const inNote = hiddenCodes([note]);
@@ -41,7 +43,7 @@ export function ApprovalNotices({ m, note, read, formatted }: { m: MessageDetail
       {read.changed && (
         <Alert tone="warn">
           This message changed while it was open (version {read.changed.from} is now {read.changed.to}). Read what is new before you approve.
-          <div className="t-row"><Button size="sm" onClick={read.confirm}>I have read it</Button></div>
+          <div className="t-row"><Button size="sm" disabled={busy} onClick={read.confirm}>I have read it</Button></div>
         </Alert>
       )}
       {formatted && <Alert>Switch every text back to the exact view before you approve.</Alert>}

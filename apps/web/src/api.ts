@@ -17,7 +17,8 @@ export function forgetLegacyToken(): void {
 export class ApiError extends Error {
   /** The error body; e.g. `candidates` of an ambiguous reference. */
   constructor(readonly status: number, message: string, readonly data: Record<string, unknown> = {}) {
-    super(message);
+    // An answer without a JSON body has no text of its own, and over HTTP/2 no status text either.
+    super(message || `The request failed (${status})`);
   }
 }
 

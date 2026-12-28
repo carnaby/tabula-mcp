@@ -3,7 +3,7 @@ import { api, ApiError } from '../../api';
 import type { MessageSummary } from '../../types';
 import { signWithPasskey } from '../../webauthn';
 
-/** The approval was sent and no answer came back, so it may be stored. */
+/** The approval was sent and the server's own answer did not come back, so it may be stored. */
 export class ApprovalAnswerLost extends Error {
   constructor() {
     super('The answer was lost, so it is not known whether the request was approved. Look at its status.');
@@ -30,7 +30,8 @@ export function useApprove() {
       // Whatever provides the passkey may ignore the signal.
       signal.throwIfAborted();
       return await api.approveMessage(id, { ...seen, response }).catch((e: unknown) => {
-        throw e instanceof ApiError ? e : new ApprovalAnswerLost();
+        // A 5xx can come from a proxy that lost the server's answer, so it says as little as a network error.
+        throw e instanceof ApiError && e.status < 500 ? e : new ApprovalAnswerLost();
       });
     } catch (e) {
       if (signal.aborted) return null;

@@ -178,9 +178,12 @@ describe('MCP endpoint', () => {
     expect(full).toContain('## Project state\n### docs/handoff/demo-agent.md');
     expect(full).toContain('Next: ship the CLI');
     expect(full).toContain('Tabula: your role in project demo is demo-agent.');
+    expect(full).toMatch(/^Tabula: docs\/handoff\/demo-agent\.md is version 1, written \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC by cli\.$/m);
+    expect(full).toMatch(/^Tabula: if a SessionStart hook named this computer/m);
     const lean = textOf(await client.callTool({ name: 'recall', arguments: { project: 'demo', include_state: false } }));
     expect(lean).not.toContain('Next: ship the CLI');
     expect(lean).toContain('Tabula: the agent of project demo is demo-agent.');
+    expect(lean).not.toContain('SessionStart hook named this computer');
     expect(JSON.parse(textOf(await client.callTool({ name: 'list_files', arguments: { project: 'demo' } })))).toMatchObject([
       { path: 'docs/handoff/demo-agent.md', state: true },
     ]);

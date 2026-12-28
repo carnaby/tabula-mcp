@@ -628,7 +628,8 @@ export function makeApi(conn, deadline) {
     } catch (e) {
       if (e instanceof CliError) throw e;
       const timedOut = e.name === 'TimeoutError' || e.name === 'AbortError';
-      const why = timedOut ? 'timed out' : (e.cause?.code ?? e.message);
+      // A refused redirect (redirect: 'error') has no code, only its message: say it rather than "fetch failed".
+      const why = timedOut ? 'timed out' : (e.cause?.code ?? e.cause?.message ?? e.message);
       throw Object.assign(new CliError(`cannot reach ${conn.url}: ${why}`), { unreachable: true, timedOut });
     }
   };
@@ -1424,7 +1425,7 @@ async function offersOAuth(url) {
   try {
     res = await fetch(`${url}/.well-known/oauth-protected-resource/api`, { signal: AbortSignal.timeout(15000) });
   } catch (e) {
-    throw new CliError(`cannot reach ${url}: ${e.cause?.code ?? e.message}`);
+    throw new CliError(`cannot reach ${url}: ${e.cause?.code ?? e.cause?.message ?? e.message}`);
   }
   if (!res.ok) return false;
   const doc = await res.json().catch(() => null);
@@ -1436,7 +1437,7 @@ async function callJson(url, init, what) {
   try {
     res = await fetch(url, { ...init, signal: AbortSignal.timeout(30000) });
   } catch (e) {
-    throw new CliError(`cannot reach ${url}: ${e.cause?.code ?? e.message}`);
+    throw new CliError(`cannot reach ${url}: ${e.cause?.code ?? e.cause?.message ?? e.message}`);
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new CliError(`${what}: HTTP ${res.status}${typeof data.error_description === 'string' ? ` — ${data.error_description}` : ''}`);
@@ -1625,6 +1626,8 @@ const HOOK_GIT_CHECK_MS = 500;
 const HOOK_BEHIND_COUNT_MS = 300;
 /** A pending role question not answered within this time is dropped. */
 const PENDING_MAX_AGE_MS = 24 * 3600 * 1000;
+/** How long the hashes a session saw are kept (`<id>.seen.json`). */
+const SEEN_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 const SESSION_ID = /^[A-Za-z0-9_-]{1,100}$/;
 /** Answers to "no role", as the user types them (normalised: trimmed, lowercase, one trailing . or ! dropped). */
 const NO_ROLE_ANSWERS = new Set(['none', 'žiadna', 'ziadna', 'no role', 'bez role']);
@@ -1688,7 +1691,9 @@ function pruneSessions() {
   try {
     for (const name of readdirSync(sessionsDir())) {
       const file = join(sessionsDir(), name);
-      if (statSync(file).mtimeMs < Date.now() - PENDING_MAX_AGE_MS) rmSync(file, { force: true });
+      // What a session saw is kept longer than a pending question: a session resumed days later still compares.
+      const maxAge = name.endsWith('.seen.json') ? SEEN_MAX_AGE_MS : PENDING_MAX_AGE_MS;
+      if (statSync(file).mtimeMs < Date.now() - maxAge) rmSync(file, { force: true });
     }
   } catch {
     // no folder yet, or a file another hook just removed
@@ -1911,8 +1916,12 @@ function changedLines(repo, input, result, choice) {
     // server did not answer) or had none settled yet must not swallow a change the role's next run would report.
     const files = Object.assign(Object.create(null), seen ?? {});
     for (const path of paths) if (watched(path) || !(path in files)) files[path] = now[path];
-    pruneSessions();
-    writeSessionFile(seenFile(id), { project: repo.config.project, root: repo.root, at: Date.now(), files });
+    try {
+      pruneSessions();
+      writeSessionFile(seenFile(id), { project: repo.config.project, root: repo.root, at: Date.now(), files });
+    } catch {
+      // an unwritable sessions folder must not swallow the lines built above; the next run falls back to its pull
+    }
   }
   return lines;
 }
@@ -2099,7 +2108,7 @@ async function update(conn) {
     source = await res.text();
   } catch (e) {
     if (e instanceof CliError) throw e;
-    throw new CliError(`cannot reach ${conn.url}: ${e.cause?.code ?? e.message}`);
+    throw new CliError(`cannot reach ${conn.url}: ${e.cause?.code ?? e.cause?.message ?? e.message}`);
   }
   const m = /^export const VERSION = '([^']+)';\r?$/m.exec(source);
   if (!m) throw new CliError(`${conn.url}/cli/tabula.mjs is not the Tabula CLI`);

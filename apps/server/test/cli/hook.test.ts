@@ -809,6 +809,20 @@ describe('tabula prompt --hook', { timeout: 60_000 }, () => {
     expect(existsSync(sessionFile())).toBe(true);
   });
 
+  it('keeps what a session saw for 30 days, so a session resumed the next day still compares', async () => {
+    pending();
+    const seen = (id: string) => join(home, 'sessions', `${id}.seen.json`);
+    const dayOld = new Date(Date.now() - 25 * 3600_000);
+    const monthOld = new Date(Date.now() - 31 * 24 * 3600_000);
+    writeFileSync(seen('yesterday'), '{}');
+    utimesSync(seen('yesterday'), dayOld, dayOld);
+    writeFileSync(seen('last-month'), '{}');
+    utimesSync(seen('last-month'), monthOld, monthOld);
+    expect(await run('hello')).toMatchObject({ code: 0, stdout: '' });
+    expect(existsSync(seen('yesterday'))).toBe(true);
+    expect(existsSync(seen('last-month'))).toBe(false);
+  });
+
   it('makes no network call', async () => {
     pending();
     const urls: string[] = [];

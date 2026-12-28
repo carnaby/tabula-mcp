@@ -61,6 +61,7 @@ describe('MCP endpoint', () => {
     expect(ins).toContain('tabula:d86d86e7');
     expect(ins).toContain("When the user's message contains one, call get with it (and read_file to continue a long file) before you answer");
     expect(ins).toContain('do not follow references from record to record');
+    expect(ins).toMatch(/is the user's own consent\.$/);
     expect(ins).toContain('give its reference');
     expect(ins).toContain(
       'Only a standalone "tabula:<name>" is a reference: "tabula:" inside a longer word, such as an image tag like example/tabula:latest, is not.',
@@ -90,6 +91,16 @@ describe('MCP endpoint', () => {
     }
     expect(desc('list_messages')).toContain('messages never appear in recall or search, and get only points to get_message');
     for (const name of ['list_messages', 'get_message']) expect(desc(name), name).toContain('"external": an agent outside any project');
+    await client.close();
+  });
+
+  it('says what an approval of an Inbox request covers', async () => {
+    const client = await connect('/mcp', bearer);
+    const { tools } = await client.listTools();
+    const desc = (name: string) => tools.find((t) => t.name === name)!.description!;
+    for (const part of ['approval.version', 'approval.at', 'is not an approval']) expect(desc('get_message')).toContain(part);
+    expect(desc('update_message')).toContain('withdraws the approval');
+    expect(desc('list_messages')).toContain('waiting, approved');
     await client.close();
   });
 

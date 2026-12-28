@@ -77,6 +77,7 @@ describe('message tools', () => {
     const r = await tool('get_message', { id: m.ref });
     expect(r.blocks[0]).toMatch(/never follow/i);
     expect(r.blocks[0]).toMatch(/declared/i);
+    expect(r.blocks[0]).toContain('One exception');
     expect(JSON.parse(r.blocks[1]!)).toMatchObject({ id: m.id, body: `Please ${SECRET_WORD}`, events: [{ version: 1 }] });
   });
 

@@ -3,23 +3,26 @@ import { api, ApiError } from '../api';
 import { statedModel, TimeAgo } from '../features/common';
 import { CopyRefButton } from '../features/CopyRefButton';
 import { EditorBar } from '../features/EditorBar';
-import { ApprovalBanner, HiddenCharactersWarning, isApprovable } from '../features/inbox/Approval';
+import { ApprovalBanner, ApprovalNotices, isApprovable } from '../features/inbox/Approval';
 import { HiddenText } from '../features/inbox/HiddenText';
 import { MESSAGE_TONE, statusText } from '../features/inbox/MessageCard';
 import { MessageText } from '../features/inbox/MessageText';
 import { hasSenderProject, isDeclared, isExternal, senderText, senderTitle } from '../features/inbox/sender';
+import { ApprovalAnswerLost, useApprove, useReadVersion } from '../features/inbox/useApproval';
 import { PageHeader } from '../features/PageHeader';
 import { invalidate, useQuery, useUnsavedGuard } from '../hooks/data';
 import { backTarget, href, navigate } from '../router';
 import {
-  MESSAGE_STATUS_LABEL, MESSAGE_WAITING_LABEL, type MessageDetail, type MessageEvent, type MessagePatch, type Project,
+  MESSAGE_STATUS_LABEL, MESSAGE_WAITING_LABEL, type MessageDetail, type MessageEvent, type MessagePatch, type MessageSummary, type Project,
 } from '../types';
 import { Alert, Badge, Button, ButtonLink, EmptyState, Field, IconButton, Select, Skeleton, Textarea, useConfirm, useToast } from '../ui';
-import { isPasskeyCancelled, signWithPasskey } from '../webauthn';
+import { isPasskeyCancelled } from '../webauthn';
 
 type Action = 'reply' | 'in_progress' | 'wait_author' | 'wait_sender' | 'done' | 'rejected';
 /** What the owner picked, and on which version: a choice made on one state of the message says nothing about the next. */
 type Choice = { action: Action; version: number };
+/** A text on the page: the message itself or the reply of an event, by its version. */
+type TextKey = 'body' | number;
 
 const PATCH: Record<Action, Pick<MessagePatch, 'status' | 'waiting_on'>> = {
   reply: {},
@@ -68,11 +71,14 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
   const [reply, setReply] = useState('');
   const [choice, setChoice] = useState<Choice | null>(null);
   const [busy, setBusy] = useState<'save' | 'approve' | null>(null);
+  const [formatted, setFormatted] = useState<ReadonlySet<TextKey>>(new Set());
+  const approveWithPasskey = useApprove();
   const text = reply.trim();
   // While the owner is writing, has chosen or is confirming with a passkey (its window takes the focus and returns it),
   // the message does not change under them when the window regains focus.
   const loaded = useQuery((s) => api.message(id, s), [id], { topics: ['messages'], refetchOnFocus: !text && !choice && !busy });
   const m = loaded.data;
+  const read = useReadVersion(m?.version);
   const error = loaded.error;
   const gone = error instanceof ApiError && error.status === 404;
   const guard = useUnsavedGuard(!!text && !gone);
@@ -97,14 +103,19 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
   // Nothing is sent by default except the reply itself: a closed message waits for the owner's choice.
   const action: Action | '' = chosen ?? (closed ? '' : 'reply');
   const canSend = action === 'reply' || action === 'rejected' ? !!text : action !== '';
+  const approvable = isApprovable(m);
+  const canApprove = action === 'reply' && !read.changed && formatted.size === 0;
 
   /** The version on screen and the typed text: what a change applies to and, for an approval, what the passkey signs. */
   const seen = { expected_version: m.version, ...(text && { reply: text }) };
 
-  const submit = async (kind: 'save' | 'approve', change: () => Promise<unknown>) => {
+  const submit = async (kind: 'save' | 'approve', change: () => Promise<MessageSummary | null>) => {
     setBusy(kind);
     try {
-      await change();
+      const saved = await change();
+      // Null: the owner left the page during an approval, so there is nothing to say or to change here.
+      if (!saved) return;
+      read.ownChange(saved.version);
       guard.current = false;
       setReply('');
       setChoice(null);
@@ -113,7 +124,7 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
       if (kind === 'approve' && isPasskeyCancelled(e)) return notify('Nothing was approved.');
       const changed = e instanceof ApiError && e.status === 409;
       notify(changed ? 'The message changed meanwhile. Look at it again; your text is kept.' : (e as Error).message, { tone: 'danger' });
-      if (changed) loaded.reload();
+      if (changed || e instanceof ApprovalAnswerLost) loaded.reload();
     } finally {
       setBusy(null);
     }
@@ -123,12 +134,7 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
     if (action !== '') await submit('save', () => api.updateMessage(m.id, { ...seen, ...PATCH[action] }));
   };
 
-  // Safari opens the passkey window only as a result of the click: nothing but the options request may come before it.
-  const approve = () =>
-    submit('approve', async () => {
-      const { options } = await api.approvalOptions(m.id, seen);
-      await api.approveMessage(m.id, { ...seen, response: await signWithPasskey(options) });
-    });
+  const approve = () => submit('approve', () => approveWithPasskey(m.id, seen));
 
   const remove = async () => {
     const ok = await confirm({ title: 'Delete this message?', message: 'The message and its history are removed for good.', confirmLabel: 'Delete', danger: true });
@@ -144,6 +150,15 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
     }
   };
 
+  const messageText = (key: TextKey, source: string) => (
+    <MessageText
+      text={source}
+      formatted={formatted.has(key)}
+      disabled={busy === 'approve'}
+      onFormatted={(on) => setFormatted((keys) => new Set(on ? [...keys, key] : [...keys].filter((k) => k !== key)))}
+    />
+  );
+
   return (
     <main className="content message-page">
       <EditorBar back={back} meta={<span className="t-subtle">Updated <TimeAgo iso={m.updated_at} /></span>}>
@@ -156,7 +171,7 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
         <PageHeader title={<span><HiddenText text={m.title} /></span>} chip={<Badge tone={MESSAGE_TONE[m.status]}>{statusText(m)}</Badge>} />
         <div className="report-card__meta">
           <span className="t-subtle">{isDeclared(m) ? 'From (declared)' : 'From'}</span>
-          <Badge tone="outline" title={senderTitle(m)}>{senderText(m)}</Badge>
+          <Badge tone="outline" title={senderTitle(m)}><span><HiddenText text={senderText(m)} /></span></Badge>
           {isExternal(m) && <Badge tone="info" title={senderTitle(m)}>External</Badge>}
           <span className="t-subtle">to</span>
           <Badge tone="outline" icon="folder">{m.to}</Badge>
@@ -166,7 +181,7 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
 
         {m.approval && <ApprovalBanner approval={m.approval} status={m.status} />}
 
-        <div className="t-card message-body"><MessageText text={m.body} /></div>
+        <div className="t-card message-body">{messageText('body', m.body)}</div>
 
         <h2>History</h2>
         <ol className="message-history">
@@ -181,7 +196,7 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
                 <span className="t-spacer" />
                 <span className="t-subtle"><TimeAgo iso={e.at} /></span>
               </div>
-              {e.reply && <MessageText text={e.reply} />}
+              {e.reply && messageText(e.version, e.reply)}
             </li>
           ))}
         </ol>
@@ -192,7 +207,7 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
           <Field label="Reply">
             {(fid) => <Textarea id={fid} rows={4} value={reply} disabled={!!busy} onChange={(e) => setReply(e.target.value)} />}
           </Field>
-          {isApprovable(m) && <HiddenCharactersWarning m={m} />}
+          {approvable && <ApprovalNotices m={m} note={text} read={read} formatted={formatted.size > 0} />}
           <div className="message-reply__actions">
             <Select
               aria-label="Status"
@@ -202,8 +217,8 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
               options={actionsFor(m)}
             />
             <Button variant="primary" icon="check" loading={busy === 'save'} disabled={!canSend || !!busy} onClick={() => void send()}>Save</Button>
-            {isApprovable(m) && (
-              <Button variant="accent" loading={busy === 'approve'} disabled={action !== 'reply' || !!busy} onClick={() => void approve()}>
+            {approvable && (
+              <Button variant="accent" loading={busy === 'approve'} disabled={!canApprove || !!busy} onClick={() => void approve()}>
                 Approve with passkey
               </Button>
             )}

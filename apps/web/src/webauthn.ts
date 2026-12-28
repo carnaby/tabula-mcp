@@ -14,15 +14,16 @@ function toBase64url(buffer: ArrayBuffer): string {
 /**
  * Asks for a passkey and returns its signature as JSON (AuthenticationResponseJSON). The server's options go to the
  * browser as they are, only decoded, so it offers every way to confirm: this device, a security key, a phone by QR code.
+ * An abort of `signal` closes the passkey window.
  */
-export async function signWithPasskey(options: PublicKeyCredentialRequestOptionsJSON): Promise<object> {
+export async function signWithPasskey(options: PublicKeyCredentialRequestOptionsJSON, signal: AbortSignal): Promise<object> {
   if (!window.PublicKeyCredential) throw new Error('This browser does not support passkeys.');
   const publicKey = {
     ...options,
     challenge: toBuffer(options.challenge),
     ...(options.allowCredentials && { allowCredentials: options.allowCredentials.map((c) => ({ ...c, id: toBuffer(c.id) })) }),
   } as PublicKeyCredentialRequestOptions;
-  const credential = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential | null;
+  const credential = (await navigator.credentials.get({ publicKey, signal })) as PublicKeyCredential | null;
   if (!credential) throw new Error('The browser returned no passkey. Try again.');
   const assertion = credential.response as AuthenticatorAssertionResponse;
   return {

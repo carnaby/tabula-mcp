@@ -1,5 +1,5 @@
 import { findRef } from '@tabula/shared/refs';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useMemo } from 'react';
 import { href } from '../../router';
 import { Button, Markdown } from '../../ui';
 import { HiddenText } from './HiddenText';
@@ -26,10 +26,14 @@ function withRefLinks(text: string): ReactNode[] {
 
 /**
  * Text written by someone else. It opens exactly as stored, because the owner decides from this page and agents receive
- * this text. Formatting is an option: Markdown can leave parts of a text out.
+ * this text. Formatting is an option: Markdown can leave parts of a text out, so the page has to know which texts are
+ * formatted.
  */
-export function MessageText({ text }: { text: string }) {
-  const [formatted, setFormatted] = useState(false);
+export function MessageText({
+  text, formatted, onFormatted, disabled,
+}: { text: string; formatted: boolean; onFormatted: (formatted: boolean) => void; disabled?: boolean }) {
+  // The same elements again, so typing a reply on the page does not go through a long text with every key.
+  const exact = useMemo(() => withRefLinks(text), [text]);
   return (
     <div className="message-text">
       {formatted ? (
@@ -38,9 +42,9 @@ export function MessageText({ text }: { text: string }) {
           <Markdown untrusted source={text} />
         </>
       ) : (
-        <pre className="message-text__source">{withRefLinks(text)}</pre>
+        <pre className="message-text__source">{exact}</pre>
       )}
-      <Button className="message-text__toggle" variant="ghost" size="sm" onClick={() => setFormatted(!formatted)}>
+      <Button className="message-text__toggle" variant="ghost" size="sm" disabled={disabled} onClick={() => onFormatted(!formatted)}>
         {formatted ? 'Show exact text' : 'Show formatted'}
       </Button>
     </div>

@@ -3,16 +3,12 @@
 Self-hosted MCP memory server (Node 22, TypeScript, Fastify, Postgres, React). See README.md. pnpm workspace with Nx: `apps/server`, `apps/web`, `apps/cli`, `packages/shared`. Commands from the root: `pnpm typecheck`, `pnpm test` (Docker), `pnpm build`, `pnpm affected`; one test file: `pnpm --filter @tabula/server exec vitest run test/…` (after one `pnpm build` on a fresh clone). The repository is public: no host-specific details in code, tests or docs; comments in English.
 
 ## Handoff state (read at session start)
-- Handoff state (gitignored, kept in Tabula): `docs/handoff/tabula-agent.md`
-- Agent knowledge (gitignored, kept in Tabula): `docs/agents/tabula-agent.md`
-
-The last session's handoff is imported below. Read it before answering anything, continue from its "Pokračuj tu"
-section and check its "Overený stav" against reality before relying on it.
-
-@docs/handoff/tabula-agent.md
-
-If the import above is empty (Claude Code on the web, a fresh clone), the file is not on disk: before anything else
-call `recall` for `tabula` with `include_state: true`, which returns it.
+Your role and its two files (`docs/agents/<role>.md`, `docs/handoff/<role>.md`; gitignored, kept in Tabula) come from
+Tabula at session start: the SessionStart hook names them, or `recall` for `tabula` does when there is no hook
+(claude.ai, Claude Code on the web). With no file in docs/agents/ the role is `tabula-agent`.
+Once you have a role, read its handoff before other work, continue from its "Pokračuj tu" section and check its
+"Overený stav" against reality before relying on it. If the files are not on disk, call `recall` for `tabula` with
+`include_state: true`.
 
 ## Memory (Tabula)
 Tabula keeps this project's files that are not in git (handoff state, private specs and plans) and the global rules

@@ -401,7 +401,7 @@ export const settings = pgTable('settings', {
 });
 
 export const messageType = pgEnum('message_type', ['request', 'report']);
-export const messageStatus = pgEnum('message_status', ['new', 'in_progress', 'waiting', 'done', 'rejected']);
+export const messageStatus = pgEnum('message_status', ['new', 'in_progress', 'waiting', 'approved', 'done', 'rejected']);
 export const messageWaitingOn = pgEnum('message_waiting_on', ['author', 'sender']);
 
 /**
@@ -470,10 +470,19 @@ export const messageEvents = pgTable(
     toStatus: messageStatus('to_status'),
     waitingOn: messageWaitingOn('waiting_on'),
     reply: text('reply'),
+    /** The passkey an approval was signed with, kept as text so it stays when the passkey is removed. */
+    passkeyName: text('passkey_name'),
+    passkeyCredentialId: text('passkey_credential_id'),
   },
   (t) => [
     uniqueIndex('message_events_version_idx').on(t.messageId, t.version),
     check('message_events_reply_len', sql`char_length(${t.reply}) <= 20000`),
+    // Exactly the approval events carry a passkey, and only the human approves. The column is compared as text:
+    // a migration cannot use a new enum value in the transaction that adds it.
+    check(
+      'message_events_approval',
+      sql`(coalesce(${t.toStatus}::text, '') = 'approved') = (${t.passkeyName} IS NOT NULL) AND (${t.passkeyName} IS NULL) = (${t.passkeyCredentialId} IS NULL) AND (${t.passkeyName} IS NULL OR ${t.source}::text = 'human')`,
+    ),
   ],
 );
 
@@ -646,7 +655,7 @@ export const passkeyRegistrations = pgTable(
   (t) => [uniqueIndex('passkey_registrations_sha256_idx').on(t.tokenSha256)],
 );
 
-export const webauthnPurpose = pgEnum('webauthn_purpose', ['login', 'register']);
+export const webauthnPurpose = pgEnum('webauthn_purpose', ['login', 'register', 'approve', 'add']);
 
 /** A WebAuthn challenge the server issued: single use, 5 minutes; stored only as a hash. */
 export const webauthnChallenges = pgTable('webauthn_challenges', {
@@ -656,7 +665,11 @@ export const webauthnChallenges = pgTable('webauthn_challenges', {
   registrationId: uuid('registration_id').references(() => passkeyRegistrations.id, { onDelete: 'cascade' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
-});
+  /** What an approve or add challenge signs; login and registration challenges have none. */
+  bindingSha256: text('binding_sha256'),
+}, (t) => [
+  check('webauthn_challenges_binding', sql`(${t.purpose}::text IN ('approve', 'add')) = (${t.bindingSha256} IS NOT NULL)`),
+]);
 
 /** Web UI sessions (the HttpOnly cookie). `verified_at`: the last passkey check, for actions that need a fresh one. */
 export const uiSessions = pgTable(

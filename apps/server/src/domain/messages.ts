@@ -10,10 +10,10 @@ import { requireProject } from './projects.js';
 import { AUTHOR_SENDER, charCount, EXTERNAL_SENDER, rejectNul } from './validation.js';
 
 export const MESSAGE_TYPES = ['request', 'report'] as const;
-export const MESSAGE_STATUSES = ['new', 'in_progress', 'waiting', 'done', 'rejected'] as const;
+export const MESSAGE_STATUSES = ['new', 'in_progress', 'waiting', 'approved', 'done', 'rejected'] as const;
 /** What an update can set: `new` is only where a message starts. */
 export const UPDATE_STATUSES = ['in_progress', 'waiting', 'done', 'rejected'] as const;
-export const OPEN_STATUSES = ['new', 'in_progress', 'waiting'] as const;
+export const OPEN_STATUSES = ['new', 'in_progress', 'waiting', 'approved'] as const;
 export const CLOSED_STATUSES = ['done', 'rejected'] as const;
 export const WAITING_ON = ['author', 'sender'] as const;
 export const MESSAGE_LIMITS = { title: 200, body: 50_000, reply: 20_000, sender: 80 } as const;
@@ -46,6 +46,7 @@ const TRANSITIONS: Record<MessageStatus, readonly MessageStatus[]> = {
   new: ['in_progress', 'waiting', 'done', 'rejected'],
   in_progress: ['waiting', 'done', 'rejected'],
   waiting: ['in_progress', 'waiting', 'done', 'rejected'],
+  approved: ['in_progress', 'waiting', 'done', 'rejected'],
   done: ['in_progress', 'waiting'],
   rejected: ['in_progress', 'waiting'],
 };

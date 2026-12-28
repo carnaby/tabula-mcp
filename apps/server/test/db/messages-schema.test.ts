@@ -1,6 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { messageEvents, messages } from '../../src/db/schema.js';
+import { messageEvents, messages, webauthnChallenges } from '../../src/db/schema.js';
 import { seedProject, useTestDb } from '../helpers.js';
 
 const db = useTestDb();
@@ -72,6 +72,36 @@ describe('message tables', () => {
     const entry = { messageId: m.id, source: 'agent' as const, actor: 'test', version: 1 };
     await db.insert(messageEvents).values(entry);
     await expect(db.insert(messageEvents).values(entry)).rejects.toBeTruthy();
+  });
+
+  it('allows an approval event only from the human, with the passkey it was signed with', async () => {
+    const m = await insertMessage();
+    const base = { messageId: m.id, actor: 'human', source: 'human' as const };
+    const key = { passkeyName: 'Phone', passkeyCredentialId: 'cred-1' };
+    await db.insert(messageEvents).values({ ...base, version: 1, toStatus: 'approved', ...key });
+    for (const bad of [
+      { toStatus: 'approved' as const },
+      { toStatus: 'approved' as const, passkeyName: 'Phone' },
+      { toStatus: 'approved' as const, source: 'agent' as const, ...key },
+      { toStatus: 'waiting' as const, waitingOn: 'author' as const, ...key },
+      { reply: 'no status', ...key },
+    ]) {
+      await expect(db.insert(messageEvents).values({ ...base, version: 2, ...bad }), JSON.stringify(bad)).rejects.toMatchObject({ cause: { code: '23514' } });
+    }
+  });
+
+  it('requires the signed binding exactly for the approve and add challenges', async () => {
+    const base = { expiresAt: new Date(Date.now() + 60_000) };
+    await db.insert(webauthnChallenges).values({ ...base, challengeSha256: 'a', purpose: 'approve', bindingSha256: 'x' });
+    await db.insert(webauthnChallenges).values({ ...base, challengeSha256: 'b', purpose: 'add', bindingSha256: 'x' });
+    await db.insert(webauthnChallenges).values({ ...base, challengeSha256: 'c', purpose: 'login' });
+    for (const bad of [
+      { purpose: 'approve' as const },
+      { purpose: 'add' as const },
+      { purpose: 'login' as const, bindingSha256: 'x' },
+    ]) {
+      await expect(db.insert(webauthnChallenges).values({ ...base, challengeSha256: 'd', ...bad }), JSON.stringify(bad)).rejects.toMatchObject({ cause: { code: '23514' } });
+    }
   });
 
   it('allows a sender description exactly on a message an agent sent without a project', async () => {

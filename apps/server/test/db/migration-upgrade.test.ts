@@ -1,8 +1,13 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createDb } from '../../src/db/client.js';
+import { runMigrations } from '../../src/db/migrate.js';
 import { resolveRecord } from '../../src/domain/records.js';
 import { findThoughts } from '../../src/domain/thoughts.js';
 
@@ -387,6 +392,58 @@ describe('roles off for legacy state files (migration 0031)', () => {
       // global is excluded: left as it was.
       expect((await c`SELECT roles_enabled FROM projects WHERE id = 'global'`)[0]!.roles_enabled).toBe(true);
     } finally {
+      await c.end();
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    }
+  });
+});
+
+describe('the approved state (migration 0032)', () => {
+  it('upgrades a database with data through the migrator, takes approvals, and can be rolled back', async () => {
+    const name = 'tabula_upgrade_approved';
+    await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    const url = new URL(upgradeUrl);
+    url.pathname = `/${name}`;
+    const c = postgres(url.href, { max: 1, onnotice: () => {} });
+    // The migrations up to 0031, as the previous release had them.
+    const old = mkdtempSync(join(tmpdir(), 'tabula-drizzle-'));
+    try {
+      cpSync(DIR, old, { recursive: true });
+      const journalFile = join(old, 'meta', '_journal.json');
+      const journal = JSON.parse(readFileSync(journalFile, 'utf8')) as { entries: { idx: number }[] };
+      writeFileSync(journalFile, JSON.stringify({ ...journal, entries: journal.entries.filter((e) => e.idx <= 31) }));
+      await migrate(drizzle({ client: c }), { migrationsFolder: old });
+
+      await c`INSERT INTO projects (id, name) VALUES ('alpha', 'Alpha'), ('beta', 'Beta')`;
+      const [m] = await c`
+        INSERT INTO messages (to_project, from_project, type, title, body, source, created_by, status, waiting_on, version)
+        VALUES ('beta', 'alpha', 'request', 'T', 'B', 'agent', 'a-agent', 'waiting', 'author', 2) RETURNING id`;
+      await c`INSERT INTO message_events (message_id, source, actor, version, from_status, to_status, waiting_on)
+        VALUES (${m!.id}, 'agent', 'a-agent', 1, NULL, 'new', NULL), (${m!.id}, 'agent', 'b-agent', 2, 'new', 'waiting', 'author')`;
+      await c`INSERT INTO webauthn_challenges (challenge_sha256, purpose, expires_at) VALUES ('h', 'login', now() + interval '5 minutes')`;
+      const messagesBefore = await c`SELECT * FROM messages`;
+      const eventsBefore = await c`SELECT * FROM message_events ORDER BY version`;
+      const challengesBefore = await c`SELECT * FROM webauthn_challenges`;
+
+      await expect(runMigrations(url.href)).resolves.toBeUndefined();
+
+      expect([...(await c`SELECT * FROM messages`)]).toEqual([...messagesBefore]);
+      expect([...(await c`SELECT * FROM message_events ORDER BY version`)]).toEqual(
+        eventsBefore.map((e) => ({ ...e, passkey_name: null, passkey_credential_id: null })),
+      );
+      expect([...(await c`SELECT * FROM webauthn_challenges`)]).toEqual(challengesBefore.map((r) => ({ ...r, binding_sha256: null })));
+
+      await c`UPDATE messages SET status = 'approved', waiting_on = NULL, version = 3 WHERE id = ${m!.id}`;
+      await c`INSERT INTO message_events (message_id, source, actor, version, from_status, to_status, passkey_name, passkey_credential_id)
+        VALUES (${m!.id}, 'human', 'human', 3, 'waiting', 'approved', 'Phone', 'cred-1')`;
+
+      // The rollback to the previous release, which does not know the state.
+      await c`UPDATE messages SET status = 'waiting', waiting_on = 'author', updated_at = clock_timestamp() WHERE status = 'approved'`;
+      expect([...(await c`SELECT status, waiting_on FROM messages`)]).toEqual([{ status: 'waiting', waiting_on: 'author' }]);
+      expect([...(await c`SELECT to_status FROM message_events WHERE version = 3`)]).toEqual([{ to_status: 'approved' }]);
+    } finally {
+      rmSync(old, { recursive: true, force: true });
       await c.end();
       await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
     }

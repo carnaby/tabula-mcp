@@ -63,15 +63,58 @@ A repository opts in with a `.tabula.json` in its root, committed:
 
 | Command | What it does |
 |---|---|
-| `tabula status` | new, changed, newer on the server, conflicts, missing here, deleted on the server |
-| `tabula push [--force]` | uploads new and changed files; never deletes; warns before uploading more than 100 new files |
-| `tabula pull [--force]` | writes missing files and updates unchanged copies, state files first; a file that cannot be written is reported and skipped; never deletes local files |
+| `tabula status` | the project, server and this computer's name, then new, changed, newer on the server, conflicts, unresolved, missing here, deleted on the server |
+| `tabula push [--force]` | uploads new and changed files; never deletes; warns before uploading more than 100 new files; when it pushes a changed state file (not one forced over a conflict), lists the list items and headings it lost compared with the version it replaces; never uploads a file that still has [conflict markers](#conflicts), not even with `--force` |
+| `tabula pull [--force]` | writes missing files and updates unchanged copies, state files first; puts both versions of a [conflict](#conflicts) in the file (with `--force` takes the server's and backs up yours); a file that cannot be written is reported and skipped; never deletes local files |
+| `tabula history <path> [<version> [--output <file>]]` | the versions Tabula keeps of a file, or one of them exactly as stored (see [Version history](#version-history)) |
 | `tabula rm <path>...` | deletes files on the server (restorable in the UI); a path outside the repository deletes nothing |
 | `tabula pull --hook` | for the SessionStart hook: silent without `.tabula.json` or a login, at most 5 seconds (when time runs out it keeps what it restored and says how many files are missing), always exit 0 |
 | `tabula prompt --hook` | for the UserPromptSubmit hook: turns your answer to the role question into the session's name and role (see [Agent roles](#agent-roles)); no network, always exit 0 |
-| `tabula login <url>` · `install` · `update` | sign in through the browser (an app connection for `/api`, kept in `~/.tabula/config.json` and renewed by itself; `--no-browser` only prints the address to open on the same computer; `TABULA_URL` in the environment overrides the saved address), PATH shims and the hook snippet, self-update |
+| `tabula login <url> [--machine <name>]` · `install` · `update` | sign in through the browser (an app connection for `/api`, kept in `~/.tabula/config.json` and renewed by itself; `--machine` names this computer, see [Several computers](#several-computers); `--no-browser` only prints the address to open on the same computer; `TABULA_URL` in the environment overrides the saved address), PATH shims and the hook snippet, self-update |
 
-Each clone keeps the hash it last synced for every file in `<git-dir>/tabula-sync.json` (per worktree, never committed). The server accepts a change only if it is based on the server's current version, so two machines editing the same file produce a **conflict** instead of a silent overwrite: merge by hand, or take one side with `--force`. Exit codes: 0 OK, 1 error, 2 finished with conflicts.
+Each clone keeps the hash it last synced for every file in `<git-dir>/tabula-sync.json` (per worktree, never committed). The server accepts a change only if it is based on the server's current version, so two computers editing the same file produce a **conflict** instead of a silent overwrite. Exit codes: 0 OK, 1 error, 2 finished with conflicts.
+
+#### Conflicts
+
+`tabula push` reports a conflict and leaves the file alone. `tabula pull` (the SessionStart hook too) backs up your copy and writes both versions into the file:
+
+```text
+<<<<<<< tabula-conflict <token> this computer (desk)
+your text
+=======
+the server's text
+>>>>>>> tabula-conflict <token> Tabula version 7, 2026-11-02 18:40 UTC, tabula-cli-lap
+```
+
+Merge them, remove both marker lines and `tabula push`. Until then the file is **unresolved**: `status`, `pull` and the hook keep naming it, and `push` refuses it for as long as either marker line is left. The server also refuses any write holding such a marker line (`<token>` is 16 hex characters, so a document that only quotes the format passes). A file that is not UTF-8 text is reported and not touched.
+
+To take one side instead: `tabula pull --force` takes the server's version, `tabula push --force` uploads yours over a conflict (the replaced version stays in the history, and the command says which one it is). Whatever `pull` replaces in a conflict is first copied to `<git-dir>/tabula-backup/<UTC time>/<path>`, outside the working tree; Tabula never deletes these backups.
+
+#### Version history
+
+`tabula history <path>` lists the current version and the kept previous ones (the last 20), newest first, in local time; a file deleted on the server is listed too:
+
+```text
+docs/handoff/main.md in Tabula project my-project
+  v19  2026-11-02 21:03  tabula-cli-lap   5.1 KB  current
+  v18  2026-11-01 10:46  tabula-cli-desk  4.0 KB
+```
+
+`tabula history <path> 18` (or `v18`) prints that version byte for byte. `--output <file>` writes it to a file instead; use it in Windows PowerShell 5.1, where `>` re-encodes the text. The target may not be another synced file or a file git tracks. To restore a version: `tabula pull`, then `tabula history <path> <n> --output <path>` (the file itself), then `tabula push`. Without the pull first, the push reports a conflict when the server has moved on, or a later pull replaces the restored copy. A local copy that differs from the restored version is backed up in `<git-dir>/tabula-backup/` first.
+
+#### Several computers
+
+Every computer signs in on its own and has a name: by default made from its hostname, or `tabula login --machine desk <url>` (1 to 26 lowercase letters, digits and dashes; `cloud` is reserved). The connection is suggested as `tabula-cli-<name>`, so the history shows which computer wrote a version. Signing in again on the same computer ends its previous login once the new one is saved. Copying `~/.tabula/config.json` to another computer shares its login and its machine name, so both would write as one computer: log in on each computer instead. When a suggested connection name is held by a working connection, the consent page proposes a free variant (`tabula-cli-desk-2`) and replacing the old one is your choice.
+
+The project state is shared; what differs from computer to computer (tools, what does not run there) goes to one file per computer, `docs/machines/<name>.md`, synced like the others: keep it under `sync` and ignored by git. The SessionStart hook tells the session which computer it is on, which file describes it, which other computers have one and whether `docs/machines/cloud.md` (cloud sessions) exists, and warns when:
+
+- that file, when it exists, is not synced, not ignored by git or tracked by it (before it exists, the machine line asks to check both first);
+- its line `machine_id: <id>` shows that two computers use one name;
+- a conflict is unresolved;
+- after a resume or compaction, the session's handoff or knowledge file (every state file with roles off) is no longer what the session's last hook run saw, whoever pulled the new version;
+- the clone is behind its upstream (the hook runs `git fetch`; it never pulls).
+
+With a role it also says which version of the handoff it is, when it was written and by whom. Without the `tabula` command (Claude Code on the web, claude.ai), `recall` with the state says the same about the handoff, tells the agent it may be in the cloud, and includes `docs/machines/cloud.md` when the project has one.
 
 To restore the files at the start of every Claude Code session and to name the session's role, add the hooks from [`apps/server/templates/session-start-hook.json`](apps/server/templates/session-start-hook.json) to `~/.claude/settings.json` (`tabula install` prints the same block with your absolute path):
 
@@ -257,7 +300,7 @@ curl -s "https://tabula.example.com/app-api/v1/reports/$REPORT_ID/attachments" \
 | Tool | What it does |
 |---|---|
 | `recall(project, include_state?)` | The digest above. Called once at the start of a session. |
-| `list_files(project)` / `read_file(project, path, offset?)` | The project's synced files with version and sha256. `read_file` answers in separate text blocks: a header line `[file <path> · tabula:<id> · version <n> · sha256 <hex> · <n> characters]`, the text exactly as stored, and for long files (parts of 45 000 characters) a last block with the next offset. |
+| `list_files(project)` / `read_file(project, path, offset?, version?, history?)` | The project's synced files with version and sha256. `read_file` answers in separate text blocks: a header line `[file <path> · tabula:<id> · version <n> · sha256 <hex> · <n> characters]`, the text exactly as stored, and for long files (parts of 45 000 characters) a last block with the next offset. `history: true` lists the current and the kept previous versions, `version` reads one of them; both work for a deleted file too (marked `file deleted` in the header), whose plain read is refused. |
 | `write_file(project, path, content, base_sha256?)` · `delete_file(project, path, base_sha256)` | For sessions without the `tabula` command. Only paths matching the project's `sync` patterns (refused until a `tabula push` has sent them), never `.env`, never the `global` project. A new file needs no base; changing or deleting an existing one needs the sha256 of the version the agent read, a stale one is a 409 with the current sha256, and there is no force. Paths matching `state` become the project state. The writer is the agent's label. |
 | `search(query, project?, kind?, include_deprecated?, limit?)` | Full-text search over the global rules and the project files (Postgres `tsvector`). Words match by their beginning and diacritics are ignored ("projekt" finds "projektom", "graficka" finds "grafická"); a query with `"quoted phrases"`, `OR` or `-exclusion` uses web-search syntax and matches whole words. |
 | `get(id)` | Any record by its reference `tabula:xxxxxxxx` (or a full uuid, or the `#xxxx` id from the digest): a rule, thought, report, project file or attachment. The reply starts with a line saying what it is — `tabula:d86d86e7 · report · project music-creator · Video and transcript` — then the record: a file's text like `read_file`, a photo or frame as an image with its note, a recording's transcript status, a document's text state and beginning. `tabula:<slug>` opens a playbook (a thought with a slug) and shows it with a header saying so. |

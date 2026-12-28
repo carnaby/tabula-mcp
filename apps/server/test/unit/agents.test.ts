@@ -77,7 +77,7 @@ describe('roleText', () => {
 
   it('role, mcp', () => {
     expect(roleText('acme', role, 'mcp')).toBe(
-      'Tabula: your role in project acme is ships-3d. Its state docs/handoff/ships-3d.md is in this recall when it exists (read it with read_file if it is cut off); read docs/agents/ships-3d.md with read_file now; a missing file means a new agent without experience yet. At the end of your first reply say "Role: ships-3d". At handoff save these two files with write_file. Other agents of this project: acme-agent, x; do not read their files.',
+      'Tabula: your role in project acme is ships-3d. Its state docs/handoff/ships-3d.md is in this recall when it exists (read it with read_file if it is cut off); read docs/agents/ships-3d.md with read_file now; a missing file means a new agent without experience yet. At the end of your first reply say "Role: ships-3d". At handoff save these two files (and your computer\'s environment file when it changed) with write_file. Other agents of this project: acme-agent, x; do not read their files.',
     );
   });
 

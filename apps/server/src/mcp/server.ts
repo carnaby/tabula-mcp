@@ -215,6 +215,8 @@ export function buildMcpServer(ctx: McpContext): McpServer {
         project: projectParam,
         path: z.string().describe('Path relative to the repository root, exactly as list_files shows it.'),
         offset: z.number().int().min(0).default(0).describe('Character offset for long files; the previous reply names it.'),
+        version: z.number().int().min(1).optional().describe('An earlier version to read instead of the current one.'),
+        history: z.boolean().optional().describe('true = list the versions instead of the text; not together with version.'),
       }),
     },
     (a) => runFileRead(ctx.log, () => agentReadFile(ctx, a)),

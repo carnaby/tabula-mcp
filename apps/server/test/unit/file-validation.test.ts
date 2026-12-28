@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { importCli } from '../../src/cli-package.js';
 import { FILE_LIMITS, validateFileContent, validateFilePath } from '../../src/domain/files.js';
+
+type CliConflict = {
+  conflictText(c: { local: string; server: string; token: string; machine: string; version: number; at: string; by: string }): string;
+};
+const cli = await importCli<CliConflict>();
 
 const thrown = (fn: () => unknown): unknown => {
   try {
@@ -53,5 +59,38 @@ describe('validateFileContent', () => {
   it('rejects NUL characters and lone surrogates', () => {
     expect(() => validateFileContent(`a${String.fromCharCode(0)}b`)).toThrow(/NUL/);
     expect(() => validateFileContent(`a${String.fromCharCode(0xd800)}b`)).toThrow(/UTF-8/);
+  });
+
+  const CLOSING = '>>>>>>> tabula-conflict 0123456789abcdef Tabula version 2, 2026-12-27 10:00 UTC, claude-ai';
+  const OPENING = '<<<<<<< tabula-conflict 0123456789abcdef this computer (desk)';
+
+  it.each([
+    ['the closing marker', `# Plan\nmine\n${CLOSING}\n`],
+    ['the opening marker', `${OPENING}\nmine\n`],
+    ['a marker after CRLF', `# Plan\r\n${CLOSING}\r\n`],
+    ['a marker on line 1 after a BOM', `${String.fromCharCode(0xfeff)}${OPENING}\nmine\n`],
+  ])('refuses %s of an unresolved conflict', (_name, text) => {
+    expect(thrown(() => validateFileContent(text))).toMatchObject({
+      code: 'bad_request', status: 400, message: expect.stringContaining('unresolved Tabula conflict markers'),
+    });
+  });
+
+  it('refuses the text the CLI itself writes for a conflict', () => {
+    const text = cli.conflictText({
+      local: '# Plan\nmine\n', server: '# Plan\ntheirs\n', token: '0123456789abcdef', machine: 'desk', version: 2, at: '2026-12-27 10:00', by: 'claude-ai',
+    });
+    expect(thrown(() => validateFileContent(text))).toMatchObject({
+      code: 'bad_request', status: 400, message: expect.stringContaining('unresolved Tabula conflict markers'),
+    });
+  });
+
+  it.each([
+    ['a quoted marker with a placeholder token', '<<<<<<< tabula-conflict <token> this computer\n'],
+    ['an indented marker', `  ${CLOSING}\n`],
+    ['a marker in the middle of a line', `see ${OPENING}\n`],
+    ['a BOM before a marker on a later line', `# Plan\n${String.fromCharCode(0xfeff)}${OPENING}\n`],
+    ['a git conflict marker', '<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> main\n'],
+  ])('accepts %s', (_name, text) => {
+    expect(validateFileContent(text).size).toBe(Buffer.byteLength(text));
   });
 });

@@ -10,8 +10,8 @@ import { renderConsent } from './consent-page.js';
 import { isS256Challenge, redirectMatches } from './crypto.js';
 import { OFFLINE_ACCESS } from './metadata.js';
 import {
-  createConnection, createPending, findClient, findLiveConnectionByName, findPending, insertCode, isUniqueViolation, type OAuthClient,
-  type Pending, PENDING_TTL_MS, revokeConnection, takePending,
+  createConnection, createPending, findClient, findLiveConnectionByName, findPending, freeConnectionName, insertCode, isConnectionDead,
+  isConnectionNameVariant, isUniqueViolation, isUuid, type OAuthClient, type Pending, PENDING_TTL_MS, revokeConnection, takePending,
 } from './store.js';
 
 /*
@@ -105,21 +105,44 @@ function authorizeUrl(auth: AuthSettings, p: Pending): string {
 
 class NameTaken extends Error {}
 
-/** Why Allow did not go through, worded for the state the box is shown in. */
-const nameTakenText = (name: string, replace: boolean): string =>
-  replace
-    ? `A connection named "${name}" was created meanwhile. Allow again to replace it, or choose another name.`
-    : `A connection named "${name}" exists already. Tick Replace to end it, or choose another name.`;
+/** How the name the page shows is held: free, by a dead connection, by one in use (with or without a free variant). */
+type Holding = 'free' | 'dead' | 'live' | 'full';
+
+/** Why Allow did not go through when the name was taken, worded for the page shown next. */
+function nameTakenText(name: string, holding: Holding): string {
+  if (holding === 'live') return `A connection named "${name}" is in use. The field now proposes a free name; you can also type another one.`;
+  if (holding === 'dead') return `A connection named "${name}" exists already, but nothing uses it any more: Allow with the box ticked replaces it, or choose another name.`;
+  if (holding === 'full') return `A connection named "${name}" exists already. Choose another name.`;
+  return `The name "${name}" is free again. Allow to use it.`;
+}
+const raceText = (name: string): string => `A connection named "${name}" was created meanwhile. Check the name below and decide again.`;
+const mismatchText = (boxed: string, suggested: string): string =>
+  `You ticked Replace “${boxed}” instead and changed the name too. Untick the box to use the name you typed, or put back “${suggested}” to replace “${boxed}”.`;
 
 export async function registerAuthorize(app: FastifyInstance, ctx: AuthContext & { auth: AuthSettings }): Promise<void> {
   const { db, auth } = ctx;
-  /** The consent page for a request; `replace` undefined means the first view, where a taken name is offered ticked. */
-  const consent = async (p: Pending, client: OAuthClient | undefined, name: string, replace: boolean | undefined, error: string | null) => {
-    const nameTaken = (await findLiveConnectionByName(db, name)) !== undefined;
-    return renderConsent({
-      pendingId: p.id, clientName: client?.clientName ?? null, redirectUri: p.redirectUri, resource: p.resource, scope: p.scope, name, nameTaken,
-      replace: replace ?? nameTaken, error,
-    });
+  const base = (p: Pending, client: OAuthClient | undefined, now: Date) => ({
+    pendingId: p.id, clientName: client?.clientName ?? null, redirectUri: p.redirectUri, resource: p.resource, scope: p.scope, now,
+  });
+  /**
+   * The name part of the page for a proposed name (spec §2). A taken name is offered ticked only when the connection
+   * holding it is dead (its app lost the tokens); one still in use, typically the same app on another machine, keeps
+   * working unless the owner ticks the offer: the field gets a free variant of the name.
+   */
+  const nameView = async (proposed: string, now: Date) => {
+    const occupant = await findLiveConnectionByName(db, proposed);
+    if (!occupant) return { holding: 'free' as Holding, name: proposed, replace: false };
+    const held = { id: occupant.id, name: proposed, lastUsedAt: occupant.lastUsedAt };
+    if (await isConnectionDead(db, occupant.id, now)) return { holding: 'dead' as Holding, name: proposed, occupied: held, replace: true };
+    const free = await freeConnectionName(db, proposed);
+    // Every variant is taken: the owner types a name or ticks Replace.
+    if (free === proposed) return { holding: 'full' as Holding, name: proposed, occupied: held, replace: false };
+    return { holding: 'live' as Holding, name: free, occupied: { ...held, suggested: free }, replace: false };
+  };
+  /** The page for `name`, as a first view would show it; `error` is worded for what is shown. */
+  const consent = async (p: Pending, client: OAuthClient | undefined, name: string, now: Date, error: ((holding: Holding) => string) | null) => {
+    const { holding, ...v } = await nameView(name, now);
+    return renderConsent({ ...base(p, client, now), ...v, error: error ? error(holding) : null });
   };
   const redirect = (reply: FastifyReply, location: string) => reply.header('cache-control', 'no-store').redirect(location, 302);
   const expired = (reply: FastifyReply) => sendPage(reply, 400, messagePage('Request expired', EXPIRED_TEXT));
@@ -137,7 +160,8 @@ export async function registerAuthorize(app: FastifyInstance, ctx: AuthContext &
       clientId: r.client.id, redirectUri: r.redirectUri, codeChallenge: r.codeChallenge, resource: r.resource, scope: r.scope, state: r.state,
       expiresAt: new Date(now.getTime() + PENDING_TTL_MS),
     });
-    return sendPage(reply, 200, await consent(pending, r.client, suggestConnectionName(r.client.clientName, r.redirectUri), undefined, null));
+    const proposed = suggestConnectionName(r.client.clientName, r.redirectUri);
+    return sendPage(reply, 200, await consent(pending, r.client, proposed, now, null));
   });
 
   await app.register(async (forms) => {
@@ -163,19 +187,41 @@ export async function registerAuthorize(app: FastifyInstance, ctx: AuthContext &
         if (!taken) return expired(reply);
         return redirect(reply, withParams(taken.redirectUri, { error: 'access_denied', state: taken.state, iss: auth.issuer }));
       }
-      const name = (form.get('name') ?? '').trim();
-      // The box names the connection it replaces; a box ticked for another name than the one sent replaces nothing.
-      const replace = form.get('replace') === name;
+      const typed = (form.get('name') ?? '').trim();
+      const boxed = form.get('replace') ?? '';
+      const suggested = form.get('suggested') ?? '';
+      // Untrusted like every field: it only ever narrows what a ticked box replaces.
+      const occupant = form.get('occupant') ?? '';
       const client = await findClient(db, pending.clientId);
+      // The box ticked was the offer to replace the occupant instead of taking the variant proposed for its name.
+      const offered = boxed !== '' && isConnectionNameVariant(suggested, boxed);
+      if (offered && typed !== '' && typed !== suggested && typed !== boxed) {
+        const held = await findLiveConnectionByName(db, boxed);
+        // Ticked again only for the connection the owner saw: one that took the name meanwhile was never decided about.
+        const page = held
+          ? renderConsent({
+            ...base(pending, client, now), name: typed, occupied: { id: held.id, name: boxed, lastUsedAt: held.lastUsedAt, suggested }, replace: held.id === occupant,
+            error: mismatchText(boxed, suggested),
+          })
+          : await consent(pending, client, typed, now, () => mismatchText(boxed, suggested));
+        return sendPage(reply, 400, page);
+      }
+      // The offer, ticked with the proposal left as it was: the new connection takes the name and the occupant ends.
+      const takeOver = offered && (await findLiveConnectionByName(db, boxed)) !== undefined;
+      const name = takeOver ? boxed : typed;
+      // The box names the connection it replaces; a box ticked for another name than the one sent replaces nothing.
+      const replace = takeOver || boxed === name;
       const problem = connectionNameProblem(name);
-      if (problem) return sendPage(reply, 400, await consent(pending, client, name, replace, problem));
+      if (problem) return sendPage(reply, 400, await consent(pending, client, name, now, () => problem));
       let location: string | undefined;
       try {
         location = await db.transaction(async (tx) => {
           const taken = await takePending(tx, pending.id, now);
           if (!taken) return undefined;
           const twin = await findLiveConnectionByName(tx, name);
-          if (twin && !replace) throw new NameTaken();
+          // Replaced is only the connection the page showed: a twin created meanwhile (another consent page, another
+          // machine) is no connection the owner decided about.
+          if (twin && !(replace && isUuid(occupant) && twin.id === occupant)) throw new NameTaken();
           if (twin) await revokeConnection(tx, twin.id, now);
           const connection = await createConnection(tx, { clientId: taken.clientId, name, resource: taken.resource, scope: taken.scope, redirectUri: taken.redirectUri });
           const code = await insertCode(tx, {
@@ -186,7 +232,7 @@ export async function registerAuthorize(app: FastifyInstance, ctx: AuthContext &
       } catch (e) {
         // The transaction rolled back: the request is open again and the page asks for a decision on the name.
         if (e instanceof NameTaken || isUniqueViolation(e)) {
-          return sendPage(reply, 400, await consent(pending, client, name, replace, nameTakenText(name, replace)));
+          return sendPage(reply, 400, await consent(pending, client, name, now, (holding) => (replace ? raceText(name) : nameTakenText(name, holding))));
         }
         throw e;
       }

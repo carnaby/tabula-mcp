@@ -68,7 +68,9 @@ export function normalizeSlug(raw: string | null | undefined): string | null | u
   return trimmed.toLowerCase();
 }
 
-const LABEL = /^[a-z0-9._-]{1,40}$/;
+/** The longest agent label, and so the longest connection name. */
+export const MAX_LABEL_LENGTH = 40;
+const LABEL = new RegExp(`^[a-z0-9._-]{1,${MAX_LABEL_LENGTH}}$`);
 
 /** An agent label, which a connection name becomes: never "human", which the UI alone writes as. */
 export const isAgentLabel = (v: string): boolean => LABEL.test(v) && v !== 'human';

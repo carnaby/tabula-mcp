@@ -5,7 +5,8 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Db } from '../../src/db/client.js';
 import { projects } from '../../src/db/schema.js';
-import { getFile, putFile, setStatePaths } from '../../src/domain/files.js';
+import { READ_CHUNK } from '../../src/agent/operations.js';
+import { deleteFile, getFile, KEEP_FILE_REVISIONS, listFiles, putFile, setStatePaths } from '../../src/domain/files.js';
 import { createMemory, getMemory } from '../../src/domain/memories.js';
 import { setSyncConfig } from '../../src/domain/sync-config.js';
 import { createThought, getThought, HUMAN, listRevisions } from '../../src/domain/thoughts.js';
@@ -178,9 +179,12 @@ describe('MCP endpoint', () => {
     expect(full).toContain('## Project state\n### docs/handoff/demo-agent.md');
     expect(full).toContain('Next: ship the CLI');
     expect(full).toContain('Tabula: your role in project demo is demo-agent.');
+    expect(full).toMatch(/^Tabula: docs\/handoff\/demo-agent\.md is version 1, written \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC by cli\.$/m);
+    expect(full).toMatch(/^Tabula: if a SessionStart hook named this computer/m);
     const lean = textOf(await client.callTool({ name: 'recall', arguments: { project: 'demo', include_state: false } }));
     expect(lean).not.toContain('Next: ship the CLI');
     expect(lean).toContain('Tabula: the agent of project demo is demo-agent.');
+    expect(lean).not.toContain('SessionStart hook named this computer');
     expect(JSON.parse(textOf(await client.callTool({ name: 'list_files', arguments: { project: 'demo' } })))).toMatchObject([
       { path: 'docs/handoff/demo-agent.md', state: true },
     ]);
@@ -212,6 +216,86 @@ describe('MCP endpoint', () => {
     const unknown = await client.callTool({ name: 'recall', arguments: { project: 'demo', agent: 'nobody' } });
     expect(unknown.isError).toBe(true);
     expect(textOf(unknown)).toBe('400: project demo has no agent "nobody"; its agents: demo-agent, ships-3d');
+    await client.close();
+  });
+
+  it('reads kept versions of a file and lists its history', async () => {
+    const path = 'docs/a.md';
+    const put = (content: string, base: string | null, by: string) => putFile(db, 'demo', { path, content, baseSha256: base }, by);
+    const v1 = await put('one', null, 'desk');
+    const v2 = await put('two!', v1.sha256, 'lap');
+    const v3 = await put('three', v2.sha256, 'box-1');
+    const client = await connect('/mcp', bearer);
+    const read = async (args: Record<string, unknown>) =>
+      client.callTool({ name: 'read_file', arguments: { project: 'demo', path, ...args } });
+    const blocks = async (args: Record<string, unknown>) => ((await read(args)).content as Content).map((c) => c.text);
+
+    const first = await blocks({ version: 1 });
+    expect(first[0]).toMatch(new RegExp(`^\\[file docs/a\\.md · tabula:[0-9a-f]{8} · version 1 \\(revision\\) · sha256 ${v1.sha256} · 3 characters\\]$`));
+    expect(first.slice(1)).toEqual(['one']);
+    const current = await blocks({ version: 3 });
+    expect(current[0]).toMatch(new RegExp(`· version 3 · sha256 ${v3.sha256} · 5 characters\\]$`));
+    expect(current.slice(1)).toEqual(['three']);
+
+    const missing = await read({ version: 9 });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toBe('404: version 9 of "docs/a.md" does not exist');
+
+    const history = await blocks({ history: true });
+    expect(history).toHaveLength(1);
+    const lines = history[0]!.split('\n');
+    expect(lines[0]).toMatch(/^\[versions of docs\/a\.md · tabula:[0-9a-f]{8}\]$/);
+    expect(lines.slice(1).map((l) => l.replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/, 'TIME'))).toEqual([
+      'v3 · TIME · box-1 · 5 B', 'v2 · TIME · lap · 4 B', 'v1 · TIME · desk · 3 B',
+    ]);
+
+    const both = await read({ version: 1, history: true });
+    expect(both.isError).toBe(true);
+    expect(textOf(both)).toMatch(/^400: pass either version or history/);
+    const zero = await read({ version: 0 }).catch((e) => e);
+    expect(zero instanceof Error || zero.isError === true).toBe(true);
+
+    await deleteFile(db, 'demo', path);
+    const day = new Date().toISOString().slice(0, 10);
+    expect(textOf(await read({}))).toMatch(/^404: file "docs\/a\.md" was deleted/);
+    // Its kept versions stay readable: the way back to a deleted file's content.
+    const old = await blocks({ version: 1 });
+    expect(old[0]).toMatch(new RegExp(`· version 1 \\(revision\\) · sha256 ${v1.sha256} · 3 characters · file deleted ${day}\\]$`));
+    expect(old.slice(1)).toEqual(['one']);
+    const last = await blocks({ version: 3 });
+    expect(last[0]).toMatch(new RegExp(`· version 3 · sha256 ${v3.sha256} · 5 characters · file deleted ${day}\\]$`));
+    expect(last.slice(1)).toEqual(['three']);
+    const gone = textOf(await read({ history: true })).split('\n');
+    expect(gone[0]).toMatch(new RegExp(`^\\[versions of docs/a\\.md · tabula:[0-9a-f]{8} · file deleted ${day}\\]$`));
+    expect(gone.slice(1).map((l) => l.slice(0, 2))).toEqual(['v3', 'v2', 'v1']);
+    await client.close();
+  });
+
+  it('pages a kept version with the version in the footer, and says when a version is no longer kept', async () => {
+    const path = 'docs/long.md';
+    const old = 'x'.repeat(READ_CHUNK + 10);
+    let base: string | null = null;
+    for (let i = 1; i <= KEEP_FILE_REVISIONS + 2; i++) {
+      const content = i === 2 ? old : `text ${i}`;
+      base = (await putFile(db, 'demo', { path, content, baseSha256: base }, 'desk')).sha256;
+    }
+    const client = await connect('/mcp', bearer);
+    const read = async (args: Record<string, unknown>) =>
+      client.callTool({ name: 'read_file', arguments: { project: 'demo', path, ...args } });
+    const part = ((await read({ version: 2 })).content as Content).map((c) => c.text);
+    expect(part[2]).toBe(`[… part ends at character ${READ_CHUNK} of ${READ_CHUNK + 10} — call read_file again with offset: ${READ_CHUNK}, version: 2]`);
+    const rest = ((await read({ version: 2, offset: READ_CHUNK })).content as Content).map((c) => c.text);
+    expect(rest[0]).toContain(`version 2 (revision) · `);
+    expect(rest[0]).toContain(`· from character ${READ_CHUNK}]`);
+    expect(rest.slice(1)).toEqual(['x'.repeat(10)]);
+    const pruned = await read({ version: 1 });
+    expect(pruned.isError).toBe(true);
+    expect(textOf(pruned)).toBe(`404: version 1 of "${path}" is not kept (only the last ${KEEP_FILE_REVISIONS} previous versions are)`);
+    // The list stops where retention does: the current version and the kept ones, the oldest kept being v2.
+    const listed = textOf(await read({ history: true })).split('\n');
+    expect(listed[0]).toMatch(/^\[versions of docs\/long\.md · tabula:[0-9a-f]{8}\]$/);
+    expect(listed.slice(1)).toHaveLength(KEEP_FILE_REVISIONS + 1);
+    expect(listed.at(-1)).toMatch(/^v2 · /);
     await client.close();
   });
 
@@ -301,6 +385,17 @@ describe('MCP endpoint', () => {
     const r = await client.callTool({ name: 'write_file', arguments: { model: 'claude-opus-5-5', project: 'demo', path: 'docs/escaped.md', content: big } });
     expect(r.isError, textOf(r).slice(0, 200)).toBeFalsy();
     expect((await getFile(db, 'demo', 'docs/escaped.md')).size).toBe(1_048_576);
+    await client.close();
+  });
+
+  it('refuses a write_file whose content still has tabula conflict markers', async () => {
+    await setSyncConfig(db, 'demo', { sync: ['docs/**'], state: [] });
+    const client = await connect('/mcp', bearer);
+    const content = 'mine\n>>>>>>> tabula-conflict 0123456789abcdef Tabula version 2, 2026-12-27 10:00 UTC, claude-ai\n';
+    const r = await client.callTool({ name: 'write_file', arguments: { model: 'claude-opus-5-5', project: 'demo', path: 'docs/plan.md', content } });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toMatch(/^400: .*unresolved Tabula conflict markers/);
+    expect(await listFiles(db, 'demo')).toEqual([]);
     await client.close();
   });
 

@@ -45,6 +45,21 @@ export function authorizeQuery(clientId: string, pkce: Pkce, overrides: Record<s
 
 export const pendingOf = (html: string): string => /name="pending" value="([^"]+)"/.exec(html)?.[1] ?? '';
 
+/**
+ * What a browser sends from the consent page as it is offered: every hidden field, the name in the field and the
+ * Replace box only when the page ticks it. Values on the page are plain (names and ids need no HTML entities).
+ */
+export function offeredForm(html: string): Record<string, string> {
+  const fields: Record<string, string> = {};
+  for (const [, key, value] of html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)) fields[key!] = value!;
+  const name = /id="name"[^>]*value="([^"]*)"/.exec(html)?.[1];
+  if (name !== undefined) fields.name = name;
+  const box = /<input[^>]*name="replace"[^>]*>/.exec(html)?.[0];
+  const ticked = box && /\schecked[\s>]/.test(box) ? /value="([^"]*)"/.exec(box)?.[1] : undefined;
+  if (ticked !== undefined) fields.replace = ticked;
+  return fields;
+}
+
 /** POST of the consent form from Tabula's own page; Allow unless `fields.decision` says otherwise. */
 export function decide(app: FastifyInstance, cookie: string, pending: string, fields: Record<string, string> = {}) {
   return app.inject({

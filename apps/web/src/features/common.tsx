@@ -14,9 +14,13 @@ const AUTHOR_CLASS: Record<AuthorKind, string | false> = { you: false, code: 't-
 function authorBase(source: Source, label?: string | null): { kind: AuthorKind; name: string; title: string } {
   const agent = source === 'agent' || (label !== undefined && label !== null && label !== 'human');
   if (!agent) return { kind: 'you', name: 'You', title: 'Written by you' };
-  const key = (label ?? '').trim().toLowerCase().replace(/[\s_.]+/g, '-');
-  if (key === 'claude-code') return { kind: 'code', name: 'Claude Code', title: 'Written by Claude Code' };
-  if (key === 'claude-ai') return { kind: 'ai', name: 'claude.ai', title: 'Written by claude.ai' };
+  // "claude-code-2" is Claude Code on another machine (the consent page proposes a free variant of a taken name): the
+  // same name, with the real label in the tooltip so the two can be told apart.
+  const plain = (label ?? '').trim().toLowerCase().replace(/[\s_.]+/g, '-');
+  const key = plain.replace(/^(claude-code|claude-ai)-\d+$/, '$1');
+  const which = key !== plain && label ? ` (${label})` : '';
+  if (key === 'claude-code') return { kind: 'code', name: 'Claude Code', title: `Written by Claude Code${which}` };
+  if (key === 'claude-ai') return { kind: 'ai', name: 'claude.ai', title: `Written by claude.ai${which}` };
   return label ? { kind: 'agent', name: label, title: `Written by agent ${label}` } : { kind: 'agent', name: 'Agent', title: 'Written by an agent' };
 }
 

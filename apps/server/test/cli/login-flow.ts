@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { expect } from 'vitest';
 import type { Db } from '../../src/db/client.js';
 import { seedProject } from '../helpers.js';
-import { pendingOf, signedInCookie, useAuthServer } from '../oauth-flow.js';
+import { offeredForm, signedInCookie, useAuthServer } from '../oauth-flow.js';
 import { makeRepo, spawnCli, tempDir } from './harness.js';
 
 /** `tabula login` through the browser against a real OAuth server, for the CLI tests. */
@@ -21,22 +21,32 @@ export const rewrite = (home: string, change: (c: any) => any) => writeFileSync(
 export function useLoginServer(db: Db) {
   const server = useAuthServer(db);
 
-  /** The browser's part: the owner, signed in, decides on the consent page; the redirect reaches the CLI's loopback server. */
+  /**
+   * The browser's part: the owner, signed in, decides on the consent page as it is offered (the proposed name and the
+   * hidden fields, Replace only when the page ticks it); the redirect reaches the CLI's loopback server.
+   */
   async function decideInBrowser(authorizeUrl: string, decision: 'allow' | 'deny') {
     const cookie = await signedInCookie(db);
     const page = await fetch(authorizeUrl, { headers: { cookie }, redirect: 'manual' });
     expect(page.status).toBe(200);
+    const html = await page.text();
+    const form = offeredForm(html);
+    expect(form.name, 'the consent page proposes a connection name').toBeDefined();
     const decided = await fetch(`${server.url}/oauth/authorize`, {
       method: 'POST', redirect: 'manual',
       headers: { cookie, origin: server.url, 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ pending: pendingOf(await page.text()), decision, name: 'tabula-cli', replace: 'on' }),
+      body: new URLSearchParams({ ...form, decision }),
     });
     expect(decided.status).toBe(302);
     await fetch(decided.headers.get('location')!);
   }
 
-  async function login(home: string, cwd: string, decision: 'allow' | 'deny' = 'allow') {
-    const cli = spawnCli(['login', server.url], { cwd, env: env(home) });
+  /**
+   * `tabula login` as machine "desk" (names that do not depend on the test computer's hostname); a `--machine` in
+   * `extraArgs` comes later and wins.
+   */
+  async function login(home: string, cwd: string, decision: 'allow' | 'deny' = 'allow', extraArgs: string[] = []) {
+    const cli = spawnCli(['login', server.url, '--machine', 'desk', ...extraArgs], { cwd, env: env(home) });
     try {
       const [, url] = await cli.waitFor(/^ {2}(http\S+\/oauth\/authorize\?\S+)$/m);
       await decideInBrowser(url!, decision);

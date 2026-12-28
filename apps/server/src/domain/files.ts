@@ -45,6 +45,9 @@ export function validateFilePath(raw: string): string {
   return raw;
 }
 
+/** A marker line that "tabula pull" writes around the two versions of a conflict; the token is 16 hex digits. */
+export const CONFLICT_MARKER = /^(<<<<<<<|>>>>>>>) tabula-conflict [0-9a-f]{16} /m;
+
 export function validateFileContent(content: string): { sha256: string; size: number } {
   if (content.includes(String.fromCharCode(0))) {
     throw badRequest('content must not contain NUL characters; binary files are not synced');
@@ -54,6 +57,11 @@ export function validateFileContent(content: string): { sha256: string; size: nu
   if (bytes.toString('utf8') !== content) throw badRequest('content must be valid UTF-8 text');
   if (bytes.length > FILE_LIMITS.contentBytes) {
     throw tooLarge(`content is ${bytes.length} bytes; the limit is ${FILE_LIMITS.contentBytes} (1 MiB)`);
+  }
+  // A leading BOM must not hide a marker on line 1 (the CLI ignores it too).
+  if (CONFLICT_MARKER.test(content.charCodeAt(0) === 0xfeff ? content.slice(1) : content)) {
+    throw badRequest('content has unresolved Tabula conflict markers (lines starting with "<<<<<<< tabula-conflict" or '
+      + '">>>>>>> tabula-conflict"); merge the two versions, remove the markers and save again');
   }
   return { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length };
 }

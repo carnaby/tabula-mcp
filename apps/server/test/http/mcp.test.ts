@@ -244,7 +244,8 @@ describe('MCP endpoint', () => {
     const history = await blocks({ history: true });
     expect(history).toHaveLength(1);
     const lines = history[0]!.split('\n');
-    expect(lines.map((l) => l.replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/, 'TIME'))).toEqual([
+    expect(lines[0]).toMatch(/^\[versions of docs\/a\.md · tabula:[0-9a-f]{8}\]$/);
+    expect(lines.slice(1).map((l) => l.replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/, 'TIME'))).toEqual([
       'v3 · TIME · box-1 · 5 B', 'v2 · TIME · lap · 4 B', 'v1 · TIME · desk · 3 B',
     ]);
 
@@ -279,6 +280,11 @@ describe('MCP endpoint', () => {
     const pruned = await read({ version: 1 });
     expect(pruned.isError).toBe(true);
     expect(textOf(pruned)).toBe(`404: version 1 of "${path}" is not kept (only the last ${KEEP_FILE_REVISIONS} previous versions are)`);
+    // The list stops where retention does: the current version and the kept ones, the oldest kept being v2.
+    const listed = textOf(await read({ history: true })).split('\n');
+    expect(listed[0]).toMatch(/^\[versions of docs\/long\.md · tabula:[0-9a-f]{8}\]$/);
+    expect(listed.slice(1)).toHaveLength(KEEP_FILE_REVISIONS + 1);
+    expect(listed.at(-1)).toMatch(/^v2 · /);
     await client.close();
   });
 

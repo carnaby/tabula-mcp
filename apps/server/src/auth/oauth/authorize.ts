@@ -197,9 +197,10 @@ export async function registerAuthorize(app: FastifyInstance, ctx: AuthContext &
       const offered = boxed !== '' && isConnectionNameVariant(suggested, boxed);
       if (offered && typed !== '' && typed !== suggested && typed !== boxed) {
         const held = await findLiveConnectionByName(db, boxed);
+        // Ticked again only for the connection the owner saw: one that took the name meanwhile was never decided about.
         const page = held
           ? renderConsent({
-            ...base(pending, client, now), name: typed, occupied: { id: held.id, name: boxed, lastUsedAt: held.lastUsedAt, suggested }, replace: true,
+            ...base(pending, client, now), name: typed, occupied: { id: held.id, name: boxed, lastUsedAt: held.lastUsedAt, suggested }, replace: held.id === occupant,
             error: mismatchText(boxed, suggested),
           })
           : await consent(pending, client, typed, now, () => mismatchText(boxed, suggested));

@@ -304,13 +304,13 @@ export async function agentListFiles(ctx: AgentContext, project: string): Promis
   }));
 }
 
-/** Every kept version of a file, the current one first: one line each. */
+/** Every kept version of a file, the current one first: one line each, after a header naming the file. */
 async function fileHistory(db: Db, f: ProjectFile): Promise<string> {
   // A write since `f` was read would list its version twice.
   const kept = (await listFileRevisions(db, f.projectId, f.path)).filter((r) => r.version < f.version);
-  return [{ ...f, createdAt: f.updatedAt }, ...kept]
-    .map((v) => `v${v.version} · ${v.createdAt.toISOString()} · ${v.updatedBy} · ${v.size} B`)
-    .join('\n');
+  const lines = [{ ...f, createdAt: f.updatedAt }, ...kept]
+    .map((v) => `v${v.version} · ${v.createdAt.toISOString()} · ${v.updatedBy} · ${v.size} B`);
+  return [`[versions of ${f.path} · ${refOf(f.id)}]`, ...lines].join('\n');
 }
 
 /**

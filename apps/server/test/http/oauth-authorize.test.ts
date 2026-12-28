@@ -184,7 +184,7 @@ describe('POST /oauth/authorize', () => {
   /** A connection named `name` in use: a token pair issued and the access token used once. */
   const liveConnection = async (name: string) => {
     await obtainCode(app, db, { name });
-    const [conn] = await db.select().from(oauthConnections).where(eq(oauthConnections.name, name));
+    const [conn] = await db.select().from(oauthConnections).where(and(eq(oauthConnections.name, name), isNull(oauthConnections.revokedAt)));
     const pair = await issueTokenPair(db, conn!, new Date());
     expect((await authenticateAccessToken(db, pair.accessToken, 'mcp', new Date())).ok).toBe(true);
     return { conn: conn!, pair };
@@ -359,6 +359,53 @@ describe('POST /oauth/authorize', () => {
     // A box naming claude-ai next to a suggestion made for claude-code: claude-code-2 is created, claude-ai left alone.
     expect((await decide(app, cookie, pending, { name: 'claude-code-2', suggested: 'claude-code-2', replace: 'claude-ai' })).statusCode).toBe(302);
     expect(await liveNames()).toEqual(['claude-ai', 'claude-code', 'claude-code-2']);
+  });
+
+  it('asks again about a ticked box and a changed name without ticking a connection the page never showed', async () => {
+    const first = await liveConnection('claude-code');
+    const cookie = await signedInCookie(db);
+    const { page, pending } = await claudeCodeAgain(cookie);
+    expect(page).toContain(`name="occupant" value="${first.conn.id}"`);
+    // Meanwhile the first connection ends and another one takes its name.
+    await db.update(oauthConnections).set({ revokedAt: new Date() }).where(eq(oauthConnections.id, first.conn.id));
+    const second = await liveConnection('claude-code');
+    const both = await decide(app, cookie, pending, { ...offeredForm(page), name: 'claude-ai', replace: 'claude-code' });
+    expect(both.statusCode).toBe(400);
+    expect(both.body).toContain('You ticked Replace “claude-code” instead and changed the name too.');
+    expect(both.body).toContain(`name="occupant" value="${second.conn.id}"`);
+    expect(both.body).toContain('name="replace" value="claude-code">');
+    expect(both.body).not.toContain(' checked');
+    expect(await tokenWorks(second.pair.accessToken)).toBe(true);
+  });
+
+  it('says a taken name is held by a dead connection when Allow is sent with the box unticked', async () => {
+    const first = await liveConnection('claude-code');
+    const past = new Date(Date.now() - 1000);
+    await db.update(oauthRefreshTokens).set({ expiresAt: past }).where(eq(oauthRefreshTokens.connectionId, first.conn.id));
+    await db.update(oauthAccessTokens).set({ expiresAt: past }).where(eq(oauthAccessTokens.connectionId, first.conn.id));
+    await db.update(oauthCodes).set({ expiresAt: past }).where(eq(oauthCodes.connectionId, first.conn.id));
+    const cookie = await signedInCookie(db);
+    const { page, pending } = await claudeCodeAgain(cookie);
+    const { replace: _, ...unticked } = offeredForm(page);
+    const res = await decide(app, cookie, pending, unticked);
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toContain('A connection named &quot;claude-code&quot; exists already, but nothing uses it any more: Allow with the box ticked replaces it, or choose another name.');
+    expect(res.body).toContain('name="replace" value="claude-code" checked');
+    expect(await liveNames()).toEqual(['claude-code']);
+  });
+
+  it('asks for another name when the taken name and all its variants are in use', async () => {
+    const first = await liveConnection('claude-code');
+    const { clientId, redirectUri, resource, scope } = first.conn;
+    await db.insert(oauthConnections).values(Array.from({ length: 98 }, (_, i) => ({ clientId, redirectUri, resource, scope, name: `claude-code-${i + 2}` })));
+    const cookie = await signedInCookie(db);
+    const { page, pending } = await claudeCodeAgain(cookie);
+    expect(page).toContain('value="claude-code" required');
+    const res = await decide(app, cookie, pending, offeredForm(page));
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toContain('A connection named &quot;claude-code&quot; exists already. Choose another name.');
+    expect(res.body).not.toContain(' checked');
+    expect(await tokenWorks(first.pair.accessToken)).toBe(true);
   });
 
   it('turns the box into the name only for a live connection', async () => {

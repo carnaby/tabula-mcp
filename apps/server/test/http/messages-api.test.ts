@@ -104,6 +104,17 @@ describe('/api/messages', () => {
     expect(res.body).not.toContain('cred-1');
   });
 
+  it('withdraws the approval during the work with a reply of the web session, not with one of an /api OAuth token', async () => {
+    await approveMessage(db, message.id, { expectedVersion: 1, reply: null, passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    await updateMessage(db, message.id, { expectedVersion: 2, status: 'in_progress' }, { source: 'agent', label: 'test', access: 'full' });
+    const reply = (version: number, headers: Record<string, string>) =>
+      app.inject({ method: 'PATCH', url: `/api/messages/${message.id}`, headers, payload: { expected_version: version, reply: 'Wait' } });
+    expect((await reply(3, { authorization: `Bearer ${TEST_TOKEN}` })).json()).toMatchObject({ status: 'in_progress', version: 4 });
+    expect((await call('GET', `/api/messages/${message.id}`)).json().approval).not.toBeNull();
+    expect((await reply(4, ui)).json()).toMatchObject({ status: 'waiting', waiting_on: 'author', version: 5 });
+    expect((await call('GET', `/api/messages/${message.id}`)).json().approval).toBeNull();
+  });
+
   it('deletes only for the web session: an /api OAuth token gets 403', async () => {
     const res = await app.inject({ method: 'DELETE', url: `/api/messages/${message.id}`, headers: { authorization: `Bearer ${TEST_TOKEN}` } });
     expect(res.statusCode).toBe(403);

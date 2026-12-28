@@ -1,8 +1,8 @@
 import { refOf } from '@tabula/shared/refs';
 import { forbidden } from '../domain/errors.js';
 import {
-  createMessage, listMessageEvents, type MessageStatus, type MessageStatusFilter, type MessageType, type MessageWaitingOn, messageDetailView,
-  messageSummaryView, pageMessages, requireMessageByRef, updateMessage,
+  createMessage, type MessageStatus, type MessageStatusFilter, type MessageType, type MessageWaitingOn, messageSummaryView, pageMessages,
+  readMessage, requireMessageByRef, updateMessage,
 } from '../domain/messages.js';
 import { requireProject } from '../domain/projects.js';
 import { rejectNul } from '../domain/validation.js';
@@ -44,8 +44,8 @@ export async function agentListMessages(
 }
 
 export async function agentGetMessage(ctx: AgentContext, id: string): Promise<AgentBlock[]> {
-  const m = await requireMessageByRef(ctx.db, id);
-  return blocks(messageDetailView(m, await listMessageEvents(ctx.db, m.id)));
+  const { id: found } = await requireMessageByRef(ctx.db, id);
+  return blocks(await readMessage(ctx.db, found));
 }
 
 export async function agentUpdateMessage(

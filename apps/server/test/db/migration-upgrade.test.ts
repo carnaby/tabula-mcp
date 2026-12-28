@@ -447,8 +447,8 @@ describe('the approved state (migration 0032)', () => {
         VALUES (${m!.id}, 'human', 'human', 3, 'waiting', 'approved', 'Phone', 'cred-1')`;
 
       // The rollback to the previous release, which does not know the state.
-      await c`UPDATE messages SET status = 'waiting', waiting_on = 'author', updated_at = clock_timestamp() WHERE status = 'approved'`;
-      expect([...(await c`SELECT status, waiting_on FROM messages`)]).toEqual([{ status: 'waiting', waiting_on: 'author' }]);
+      await c`UPDATE messages SET status = 'waiting', waiting_on = 'author', updated_at = clock_timestamp(), version = version + 1 WHERE status = 'approved'`;
+      expect([...(await c`SELECT status, waiting_on, version FROM messages`)]).toEqual([{ status: 'waiting', waiting_on: 'author', version: 4 }]);
       expect([...(await c`SELECT to_status FROM message_events WHERE version = 3`)]).toEqual([{ to_status: 'approved' }]);
     } finally {
       await c.end();

@@ -82,6 +82,8 @@ describe('message tables', () => {
     for (const bad of [
       { toStatus: 'approved' as const },
       { toStatus: 'approved' as const, passkeyName: 'Phone' },
+      { toStatus: 'approved' as const, passkeyCredentialId: 'cred-1' },
+      { reply: 'no status', passkeyCredentialId: 'cred-1' },
       { toStatus: 'approved' as const, source: 'agent' as const, ...key },
       { toStatus: 'waiting' as const, waitingOn: 'author' as const, ...key },
       { reply: 'no status', ...key },

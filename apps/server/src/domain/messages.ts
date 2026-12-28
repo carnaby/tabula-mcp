@@ -199,9 +199,11 @@ export async function updateMessage(db: Db, id: string, patch: MessagePatch, act
       const same = patch.status === cur.status && patch.waitingOn === (cur.waitingOn ?? undefined);
       if (same || !TRANSITIONS[cur.status].includes(patch.status)) throw badRequest(`a message cannot go from ${cur.status} to ${patch.status}`);
     }
-    // An approval covers the message as the author saw it, so a reply that does not take it on withdraws it.
-    const move: Pick<MessagePatch, 'status' | 'waitingOn'> =
-      !patch.status && cur.status === 'approved' ? { status: 'waiting', waitingOn: 'author' } : patch;
+    // An approval covers the message as the author saw it, so a reply that does not take it on withdraws it. Once the work
+    // runs, only the author's own reply does: agents report on their work there.
+    const withdraws = !patch.status && (cur.status === 'approved'
+      || (actor.source === 'human' && cur.status === 'in_progress' && approvalView(cur, await listMessageEvents(tx, id)) !== null));
+    const move: Pick<MessagePatch, 'status' | 'waitingOn'> = withdraws ? { status: 'waiting', waitingOn: 'author' } : patch;
     const status = move.status ?? cur.status;
     const waitingOn = status === 'waiting' ? (move.waitingOn ?? cur.waitingOn) : null;
     const closedAt = isClosed(status) ? (wasClosed ? cur.closedAt : new Date()) : null;
@@ -241,12 +243,15 @@ export async function approveMessage(
   });
 }
 
-export async function getMessage(db: Db, id: string): Promise<Message | undefined> {
+/** The database or a transaction, to read from. */
+type Reader = Pick<Db, 'select'>;
+
+export async function getMessage(db: Reader, id: string): Promise<Message | undefined> {
   const [row] = await db.select().from(messages).where(eq(messages.id, id));
   return row;
 }
 
-export async function requireMessage(db: Db, id: string): Promise<Message> {
+export async function requireMessage(db: Reader, id: string): Promise<Message> {
   const m = await getMessage(db, id);
   if (!m) throw notFound(`message ${id} does not exist`);
   return m;
@@ -279,7 +284,7 @@ export async function requireMessageByRef(db: Db, raw: string): Promise<Message>
   return m;
 }
 
-export const listMessageEvents = (db: Db, id: string): Promise<MessageEvent[]> =>
+export const listMessageEvents = (db: Reader, id: string): Promise<MessageEvent[]> =>
   db.select().from(messageEvents).where(eq(messageEvents.messageId, id)).orderBy(asc(messageEvents.version));
 
 function statusCondition(status: MessageStatusFilter): SQL | undefined {
@@ -505,3 +510,17 @@ export const messageDetailView = (m: Message, events: MessageEvent[]) => ({
   events: events.map(eventView),
   approval: approvalView(m, events),
 });
+
+/**
+ * A message with its text, history and approval, all as they were at one moment: a change between two reads would show an
+ * approval next to the wrong status. With `project`, a message to another project does not exist.
+ */
+export const readMessage = (db: Db, id: string, project?: string): Promise<ReturnType<typeof messageDetailView>> =>
+  db.transaction(
+    async (tx) => {
+      const m = await requireMessage(tx, id);
+      if (project !== undefined && m.toProject !== project) throw notFound(`message ${id} does not exist`);
+      return messageDetailView(m, await listMessageEvents(tx, id));
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );

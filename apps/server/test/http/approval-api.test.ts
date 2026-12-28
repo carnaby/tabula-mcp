@@ -115,6 +115,7 @@ describe('a signature that does not approve', () => {
     }],
     ['for another note', async () => ({ ...body, reply: 'Go, and delete the backups', response: key.login(await issued()) })],
     ['for no note', async () => ({ ...body, response: key.login(await issued({ expected_version: 1 })) })],
+    // The missing binding refuses this one as well; auth-store.test.ts proves the purpose check on its own.
     ['for sign-in', async () => {
       const o = (await post('/auth/passkey/login/options', {})).json().options as Options;
       return { ...body, response: key.login(o) };
@@ -154,6 +155,17 @@ describe('a signature that does not approve', () => {
     await expectNotApproved();
   });
 
+  it('is refused when another key signed under the id of the registered passkey', async () => {
+    const forged = new SoftAuthenticator(TEST_PUBLIC_URL).login(await issued());
+    const id = key.credentialId.toString('base64url');
+    const res = await approve(message.id, { ...body, response: { ...forged, id, rawId: id } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: 'passkey_rejected' });
+    await expectNotApproved();
+    expect((await db.select().from(passkeys))[0]).toMatchObject({ credentialId: id, counter: 0, lastUsedAt: null });
+  });
+
+  // The binding refuses this one as well; auth-store.test.ts proves the purpose check on its own.
   it('does not sign in either', async () => {
     const o = await issued();
     const res = await post('/auth/passkey/login/verify', { response: key.login(o) }, {});

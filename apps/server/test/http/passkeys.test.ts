@@ -136,6 +136,20 @@ describe('passkey sign-in', () => {
     expect((await db.select().from(passkeys))[0]).toMatchObject({ counter: 0, lastUsedAt: null });
   });
 
+  it('refuses a signature of another key under the id of a registered passkey', async () => {
+    const { key } = await register();
+    await db.delete(uiSessions);
+    const { options } = (await post('/auth/passkey/login/options', {}, from(8))).json();
+    const id = key.credentialId.toString('base64url');
+    const response = { ...new SoftAuthenticator(TEST_PUBLIC_URL).login(options), id, rawId: id };
+    const res = await post('/auth/passkey/login/verify', { response }, from(8));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: 'passkey_rejected' });
+    expect(res.headers['set-cookie']).toBeUndefined();
+    expect(await db.select().from(uiSessions)).toHaveLength(0);
+    expect((await db.select().from(passkeys))[0]).toMatchObject({ credentialId: id, counter: 0, lastUsedAt: null });
+  });
+
   it('confirms an open session instead of starting another one', async () => {
     const { key, cookie } = await register();
     await db.update(uiSessions).set({ verifiedAt: new Date(Date.now() - 3600_000) });

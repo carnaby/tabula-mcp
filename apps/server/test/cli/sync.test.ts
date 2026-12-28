@@ -4,7 +4,7 @@ import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { projectFiles } from '../../src/db/schema.js';
+import { projectFileRevisions, projectFiles } from '../../src/db/schema.js';
 import { agentWriteFile } from '../../src/agent/operations.js';
 import { getFile, listFiles, putFile } from '../../src/domain/files.js';
 import { getSyncConfig } from '../../src/domain/sync-config.js';
@@ -776,5 +776,119 @@ describe('conflicts keep both versions', { timeout: 60_000 }, () => {
     expect(push.code, push.stderr).toBe(0);
     expect(push.stdout).toContain('recreated docs/plan.md, which was deleted on the server');
     expect((await getFile(db, 'demo', 'docs/plan.md')).content).toBe('v2\n');
+  });
+});
+
+describe('tabula history', { timeout: 60_000 }, () => {
+  const BOM = String.fromCharCode(0xfeff);
+  const v1 = `${BOM}# Plan\r\nčítaj\r\nno newline at the end`;
+  const PATH = 'docs/plán.md';
+  /** A repository that pushed three versions of PATH. */
+  async function pushed() {
+    const a = makeRepo(tempDir('tabula-hi-'), cfg);
+    for (const content of [v1, 'v2\n', 'v3\n'.repeat(1000)]) {
+      writeFile(a, PATH, content);
+      const push = await runCli(['push'], { cwd: a, env: env() });
+      expect(push.code, push.stderr).toBe(0);
+    }
+    return a;
+  }
+  const history = (cwd: string, ...args: string[]) => runCli(['history', ...args], { cwd, env: env() });
+  const two = (n: number) => String(n).padStart(2, '0');
+  const local = (d: Date) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+
+  it('lists the current and the kept versions, newest first, in local time, and deletes nothing', async () => {
+    const a = await pushed();
+    const r = await history(join(a, 'docs'), 'plán.md');
+    expect(r.code, r.stderr).toBe(0);
+    const lines = r.stdout.trimEnd().split('\n');
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe(`${PATH} in Tabula project demo`);
+    expect(lines[1]).toMatch(/^ {2}v3 {2}\d{4}-\d{2}-\d{2} \d{2}:\d{2} {2}\S+ +2\.9 KB {2}current$/);
+    expect(lines[2]).toMatch(/^ {2}v2 {2}\d{4}-\d{2}-\d{2} \d{2}:\d{2} {2}\S+ +3 B$/);
+    expect(lines[3]).toMatch(new RegExp(`^ {2}v1 {2}\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} {2}\\S+ +${Buffer.byteLength(v1)} B$`));
+    expect(lines[1]).toContain(local((await getFile(db, 'demo', PATH)).updatedAt));
+    // The command deletes nothing: the file is still on the server.
+    expect(await serverPaths()).toEqual([PATH]);
+    expect((await getFile(db, 'demo', PATH)).deletedAt).toBeNull();
+  });
+
+  it('prints one version exactly, byte for byte, with no header', async () => {
+    const a = await pushed();
+    for (const version of ['1', 'v1']) {
+      const r = await history(a, PATH, version);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.stdout).toBe(v1);
+    }
+    expect((await history(a, PATH, 'v3')).stdout).toBe('v3\n'.repeat(1000));
+  });
+
+  it('writes the exact bytes with --output: outside the repository, to an unsynced file and back to the path itself', async () => {
+    const a = await pushed();
+    const outside = join(tempDir('tabula-out-'), 'old.md');
+    for (const [args, file] of [
+      [['--output', outside], outside],
+      [['--output=old.md'], join(a, 'old.md')],
+      [['--output', PATH], join(a, ...PATH.split('/'))],
+    ] as const) {
+      const r = await history(a, PATH, '1', ...args);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.stdout).toBe('');
+      expect(readFileSync(file)).toEqual(Buffer.from(v1, 'utf8'));
+    }
+    // Restoring a version is --output to the path, then push.
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    expect((await getFile(db, 'demo', PATH)).content).toBe(v1);
+    expect(readdirSync(join(a, '.git')).filter((n) => n.startsWith('tabula-pull-'))).toEqual([]);
+  });
+
+  it('refuses --output onto another synced file, however the target is spelled', async () => {
+    const a = await pushed();
+    writeFile(a, 'docs/other.md', 'keep me\n');
+    await putFile(db, 'demo', { path: 'docs/only-on-server.md', content: 'x', baseSha256: null }, 'test');
+    symlinkSync(join(a, 'docs'), join(a, 'alias'), 'junction');
+    const targets = ['docs/other.md', 'docs/only-on-server.md', 'docs/brand-new.md', 'alias/other.md'];
+    if (process.platform === 'win32') targets.push('DOCS/Other.md');
+    for (const target of targets) {
+      const r = await history(a, PATH, '1', '--output', target);
+      expect(r.code, target).toBe(1);
+      expect(r.stderr, target).toMatch(/--output .* is another synced file/);
+    }
+    expect(readText(a, 'docs/other.md')).toBe('keep me\n');
+    expect(existsSync(join(a, 'docs', 'only-on-server.md'))).toBe(false);
+    expect(existsSync(join(a, 'docs', 'brand-new.md'))).toBe(false);
+  });
+
+  it('shows a deleted file as deleted and still prints its versions', async () => {
+    const a = await pushed();
+    expect((await runCli(['rm', PATH], { cwd: a, env: env() })).code).toBe(0);
+    const r = await history(a, PATH);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/^ {2}v3 .* KB {2}deleted$/m);
+    expect((await history(a, PATH, '2')).stdout).toBe('v2\n');
+  });
+
+  it('fails with exit 1 for a version that is not kept, a missing file or project, and a wrong command line', async () => {
+    const a = await pushed();
+    for (const version of ['4', '0', 'v99999999999999999999']) {
+      const r = await history(a, PATH, version);
+      expect(r.code, version).toBe(1);
+      expect(r.stdout).toBe('');
+      expect(r.stderr).toContain(`version ${version.replace(/^v/, '')} of ${PATH} is not kept`);
+    }
+    await db.delete(projectFileRevisions);
+    const pruned = await history(a, PATH, '1');
+    expect(pruned.code).toBe(1);
+    expect(pruned.stderr).toContain(`version 1 of ${PATH} is not kept`);
+    const missing = await history(a, 'docs/nope.md');
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain('docs/nope.md is not in Tabula project demo');
+    for (const args of [[], [PATH, 'two'], [PATH, '1', 'extra'], [PATH, '--output', 'x.md'], ['../elsewhere.md']]) {
+      expect((await history(a, ...args)).code, args.join(' ')).toBe(1);
+    }
+    writeFile(a, '.tabula.json', JSON.stringify({ ...cfg, project: 'ghost' }));
+    const ghost = await history(a, PATH);
+    expect(ghost.code).toBe(1);
+    expect(ghost.stderr).toMatch(/Tabula has no project "ghost"/);
   });
 });

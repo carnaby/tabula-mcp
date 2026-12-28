@@ -13,7 +13,7 @@ import { homedir, hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.1.1';
+export const VERSION = '2.2.0';
 /** 1 MiB, the server's limit for one file. */
 export const MAX_BYTES = 1048576;
 export const DEFAULT_STATE = ['docs/handoff/*.md', '**/docs/handoff/*.md'];
@@ -1222,15 +1222,122 @@ async function pull(repo, api, { force, hook }) {
   return hook ? { code, pulled: written, server } : code;
 }
 
+// ------------------------------------------------------------------ history
+
+const sizeText = (bytes) => (bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`);
+
+/** "YYYY-MM-DD HH:MM" in this computer's time zone. */
+function localMinute(iso) {
+  const d = new Date(iso);
+  const two = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** A command-line path, relative to the current folder, as a path of the repository. */
+function repoPath(repo, arg) {
+  const rel = relative(repo.root, resolve(realpathSync(process.cwd()), arg)).split(sep).join('/');
+  if (!isSafeRelPath(rel)) throw new CliError(`${arg} is not a file inside the repository`);
+  return rel;
+}
+
+/** Where a write to `abs` really lands: links, junctions and the disk's letter case of its existing part resolved. */
+function realTarget(abs) {
+  const rest = [];
+  let existing = abs;
+  while (!existsSync(existing) && dirname(existing) !== existing) {
+    rest.unshift(basename(existing));
+    existing = dirname(existing);
+  }
+  return join(realpathSync.native(existing), ...rest);
+}
+
+/**
+ * --output of one version: the exact bytes. Another synced file (on the server, or untracked and matching "sync", so
+ * the next push would take it) is refused: the only synced file a version may replace is its own, `path`.
+ */
+async function writeVersion(repo, api, path, output, bytes) {
+  const abs = realTarget(resolve(output));
+  const inRepo = relative(realpathSync.native(repo.root), abs);
+  if (inRepo === '' || inRepo === '..' || inRepo.startsWith(`..${sep}`) || isAbsolute(inRepo)) {
+    try {
+      writeFileSync(abs, bytes);
+    } catch (e) {
+      throw new CliError(`writing ${output}: ${describeFsError(e, abs)}`);
+    }
+    return;
+  }
+  const rel = inRepo.split(sep).join('/');
+  const twin = caseTwinOnDisk(repo.root, rel, new Map()) ?? rel;
+  if (twin !== path) {
+    // Compared without letter case: on Windows and macOS "Docs/A.md" and "docs/a.md" are one file.
+    const folded = foldCase(twin);
+    const onServer = (await serverFiles(api, repo)).some((f) => foldCase(f.path) === folded);
+    const matches = matchesAny(twin, repo.config.sync) || matchesAny(folded, repo.config.sync);
+    const tracked = () => git(repo.root, ['--literal-pathspecs', 'ls-files', '--', twin], gitTimeout(repo)) !== '';
+    if (onServer || (matches && !tracked())) {
+      throw new CliError(`--output ${output} is another synced file; choose a file outside "sync", or ${path} itself to restore the version`);
+    }
+  }
+  try {
+    writeAtomic(repo, rel, bytes);
+  } catch (e) {
+    throw new CliError(`writing ${output}: ${e.message}`);
+  }
+}
+
+/** Resolves once stdout has taken the text (the process exits soon after); a reader that stopped early is no error. */
+const writeStdout = (text) => new Promise((resolve, reject) => {
+  const done = (e) => (e && e.code !== 'EPIPE' ? reject(e) : resolve());
+  process.stdout.once('error', done);
+  process.stdout.write(text, done);
+});
+
+/** Lists the versions Tabula keeps of one file, or gives one of them exactly as stored. Changes nothing on the server. */
+async function history(repo, api, args, output) {
+  const [arg, wanted, ...extra] = args;
+  const number = wanted === undefined ? null : /^v?(\d+)$/.exec(wanted)?.[1];
+  if (!arg || number === undefined || extra.length || (output !== undefined && wanted === undefined)) {
+    throw new CliError('usage: tabula history <path> [<version> [--output <file>]]');
+  }
+  const path = repoPath(repo, arg);
+  const query = `?path=${encodeURIComponent(path)}`;
+  const current = await api('GET', `${projectPath(repo)}/files/content${query}`);
+  if (current.status === 404) {
+    await serverFiles(api, repo); // says so when it is the project that is missing
+    throw new CliError(`${path} is not in Tabula project ${repo.config.project}`);
+  }
+  const file = ok(current, `reading ${path}`);
+  if (number === null) {
+    const revisions = ok(await api('GET', `${projectPath(repo)}/files/revisions${query}`), `listing the versions of ${path}`);
+    const rows = [
+      { ...file, at: file.updatedAt, note: file.deletedAt ? 'deleted' : 'current' },
+      // Only older ones: a write between the two calls would list the current version again.
+      ...revisions.filter((r) => r.version < file.version).map((r) => ({ ...r, at: r.createdAt, note: '' })),
+    ].map((r) => [`v${r.version}`, localMinute(r.at), r.updatedBy, sizeText(r.size), r.note]);
+    const width = (column) => Math.max(...rows.map((r) => r[column].length));
+    const [label, by, size] = [width(0), width(2), width(3)];
+    out(`${path} in Tabula project ${repo.config.project}`);
+    for (const r of rows) out(`  ${r[0].padEnd(label)}  ${r[1]}  ${r[2].padEnd(by)}  ${r[3].padStart(size)}  ${r[4]}`.trimEnd());
+    return 0;
+  }
+  const version = Number(number);
+  const notKept = () => new CliError(`version ${number} of ${path} is not kept`);
+  let content = file.content;
+  if (version !== file.version) {
+    if (version < 1 || version > file.version) throw notKept();
+    const r = await api('GET', `${projectPath(repo)}/files/revisions/content${query}&version=${version}`);
+    if (r.status === 404) throw notKept();
+    content = ok(r, `reading version ${number} of ${path}`).content;
+  }
+  if (output === undefined) await writeStdout(content);
+  else await writeVersion(repo, api, path, output, Buffer.from(content, 'utf8'));
+  return 0;
+}
+
 /** Deletes every given path on the server. All paths are checked first: one outside the repository deletes nothing. */
 async function rm(repo, api, args) {
   if (args.length === 0) throw new CliError('usage: tabula rm <path>...');
-  const cwd = realpathSync(process.cwd());
-  const rels = args.map((arg) => {
-    const rel = relative(repo.root, resolve(cwd, arg)).split(sep).join('/');
-    if (!isSafeRelPath(rel)) throw new CliError(`${arg} is not a file inside the repository`);
-    return rel;
-  });
+  const rels = args.map((arg) => repoPath(repo, arg));
   let missing = 0;
   for (const rel of new Set(rels)) {
     const r = await api('DELETE', `${projectPath(repo)}/files?path=${encodeURIComponent(rel)}`);
@@ -1904,6 +2011,9 @@ Usage:
   tabula pull [--force]                download missing and newer files; never deletes local files
   tabula pull --hook                   SessionStart mode: quiet, at most 5 s, always exit 0; names the session's role
   tabula prompt --hook                 UserPromptSubmit mode: answers the role question; no network, always exit 0
+  tabula history <path>                list the versions of a file that Tabula keeps
+  tabula history <path> <version> [--output <file>]
+                                       print one version exactly, or write it to <file>
   tabula rm <path>...                  delete files on the server (restorable in the Tabula UI)
   tabula install                       put tabula on PATH (~/.tabula/bin) and print the hooks
   tabula update                        replace this file with the version the server offers
@@ -1925,9 +2035,13 @@ function fail(e) {
   return 1;
 }
 
+function unknownCommand(cmd) {
+  throw new CliError(`unknown command "${cmd}"; run tabula help`);
+}
+
 /** Options each command accepts (pull --hook is handled before this check). */
 const FLAGS = {
-  help: [], version: [], login: ['--no-browser', '--machine'], status: [], push: ['--force'], pull: ['--force'], rm: [], install: [], update: [],
+  help: [], version: [], login: ['--no-browser', '--machine'], status: [], push: ['--force'], pull: ['--force'], history: ['--output'], rm: [], install: [], update: [],
 };
 
 export async function main(argv) {
@@ -1944,7 +2058,7 @@ export async function main(argv) {
       err(WORKER_GONE);
       return 2;
     }
-    if (!Object.hasOwn(FLAGS, cmd)) throw new CliError(`unknown command "${cmd}"; run tabula help`);
+    if (!Object.hasOwn(FLAGS, cmd)) unknownCommand(cmd);
     const unknown = [...flags].find((f) => !FLAGS[cmd].includes(f));
     if (unknown) throw new CliError(`tabula ${cmd} does not take ${unknown}`);
     if (cmd === 'help') {
@@ -1966,7 +2080,10 @@ export async function main(argv) {
       cmd === 'status' ? await status(repo, api, conn)
       : cmd === 'push' ? await push(repo, api, { force: flags.has('--force') })
       : cmd === 'pull' ? await pull(repo, api, { force: flags.has('--force'), hook: false })
-      : await rm(repo, api, args);
+      : cmd === 'history' ? await history(repo, api, args, values.output)
+      // Explicit: a command without its own branch must never end up deleting.
+      : cmd === 'rm' ? await rm(repo, api, args)
+      : unknownCommand(cmd);
     const v = await newer;
     if (v) err(`tabula: the server offers tabula ${v} (you have ${VERSION}); run tabula update`);
     return code;

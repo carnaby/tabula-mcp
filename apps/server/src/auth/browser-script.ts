@@ -1,6 +1,6 @@
 /**
  * The one script of the auth pages: WebAuthn in the browser without dependencies, talking only to this origin. The
- * page says what to do in data attributes: data-mode (signin | register), data-next, data-token, data-auto.
+ * page says what to do in data attributes: data-mode (signin | add | register), data-next, data-token, data-auto.
  */
 export const PASSKEY_SCRIPT = String.raw`'use strict';
 (function () {
@@ -38,8 +38,8 @@ export const PASSKEY_SCRIPT = String.raw`'use strict';
     return { id: cred.id, rawId: toB64u(cred.rawId), type: cred.type, clientExtensionResults: cred.getClientExtensionResults(),
       authenticatorAttachment: cred.authenticatorAttachment || undefined };
   }
-  function signIn() {
-    return post('/auth/passkey/login/options', {}).then(function (r) {
+  function assertion(path) {
+    return post(path + '/options', {}).then(function (r) {
       var o = r.options;
       return navigator.credentials.get({ publicKey: { challenge: toBuf(o.challenge), rpId: o.rpId, timeout: o.timeout,
         userVerification: o.userVerification, allowCredentials: descriptors(o.allowCredentials) } });
@@ -48,8 +48,14 @@ export const PASSKEY_SCRIPT = String.raw`'use strict';
       var response = common(cred);
       response.response = { clientDataJSON: toB64u(a.clientDataJSON), authenticatorData: toB64u(a.authenticatorData),
         signature: toB64u(a.signature), userHandle: a.userHandle ? toB64u(a.userHandle) : undefined };
-      return post('/auth/passkey/login/verify', { response: response });
+      return post(path + '/verify', { response: response });
     });
+  }
+  function signIn() {
+    return assertion('/auth/passkey/login');
+  }
+  function add() {
+    return assertion('/auth/passkey/add').then(function (r) { return '/passkey/register/' + r.token; });
   }
   function register(token, name) {
     return post('/auth/passkey/register/options', { token: token }).then(function (r) {
@@ -77,14 +83,16 @@ export const PASSKEY_SCRIPT = String.raw`'use strict';
       button.disabled = true;
       return;
     }
+    function toNext() { return next; }
     function run() {
       button.disabled = true;
       status(mode === 'register' ? 'Follow your browser to create the passkey…' : 'Waiting for your passkey…');
       var nameField = document.getElementById('name');
-      var done = mode === 'register' ? register(body.getAttribute('data-token'), nameField ? nameField.value : '') : signIn();
-      done.then(function () {
+      var done = mode === 'register' ? register(body.getAttribute('data-token'), nameField ? nameField.value : '').then(toNext)
+        : mode === 'add' ? add() : signIn().then(toNext);
+      done.then(function (url) {
         status('Done.');
-        location.assign(next);
+        location.assign(url);
       }, function (e) {
         button.disabled = false;
         status(e && e.name === 'NotAllowedError' ? 'Cancelled or timed out. Try again.' : (e && e.message) || 'Something went wrong. Try again.');

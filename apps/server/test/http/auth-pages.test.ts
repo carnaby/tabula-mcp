@@ -98,15 +98,31 @@ describe('auth pages', () => {
     expect(res.statusCode).toBe(429);
   });
 
-  it('let a fresh session add a passkey, and send anyone else to sign in first', async () => {
-    const signIn = '/signin?next=%2Fpasskey%2Fadd&reason=fresh';
-    expect((await get('/passkey/add')).headers.location).toBe(signIn);
-    expect((await get('/passkey/add', { cookie: await sessionCookie(10 * 60_000) })).headers.location).toBe(signIn);
-    const res = await get('/passkey/add', { cookie: await sessionCookie() });
-    expect(res.statusCode).toBe(200);
-    expect(dataOf(res.body, 'next')).toBe('/#/security');
-    const [reg] = await db.select().from(passkeyRegistrations);
-    expect(reg!.kind).toBe('add');
+  it('ask any session for an existing passkey before adding one, and give no permission by themselves', async () => {
+    const anyone = await get('/passkey/add');
+    expect(anyone.statusCode).toBe(302);
+    expect(anyone.headers.location).toBe('/signin?next=%2Fpasskey%2Fadd&reason=fresh');
+    for (const verifiedAgoMs of [0, 10 * 60_000]) {
+      const res = await get('/passkey/add', { cookie: await sessionCookie(verifiedAgoMs) });
+      expect(res.statusCode).toBe(200);
+      expectPageHeaders(res);
+      expect(dataOf(res.body, 'mode')).toBe('add');
+      expect(dataOf(res.body, 'token')).toBeUndefined();
+      expect(dataOf(res.body, 'auto')).toBeUndefined();
+      expect(res.body).toContain('<h1>Add a passkey</h1>');
+      expect(res.body).toContain('First confirm with a passkey you already have. Then you create the new one.');
+      expect(res.body).toMatch(/<button id="go"[^>]*>Confirm with an existing passkey<\/button>/);
+    }
+    expect(await db.select().from(passkeyRegistrations)).toHaveLength(0);
+  });
+
+  it('lead back to the security settings after adding a passkey, to the start after a registration link', async () => {
+    for (const [kind, next] of [['add', '/#/security'], ['link', '/']] as const) {
+      const res = await get(`/passkey/register/${await createRegistration(db, kind, new Date())}`);
+      expect(res.statusCode).toBe(200);
+      expect(dataOf(res.body, 'mode')).toBe('register');
+      expect(dataOf(res.body, 'next'), kind).toBe(next);
+    }
   });
 
   it('send the session cookie again when the Add passkey page renewed the session', async () => {

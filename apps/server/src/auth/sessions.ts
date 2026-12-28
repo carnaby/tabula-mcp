@@ -7,7 +7,7 @@ import { hashSecret, newSecret } from './secrets.js';
 export const SESSION_TTL_MS = 30 * 24 * 3600_000;
 /** A used session is written back at most once an hour (its 30 days start again). */
 const RENEW_INTERVAL_MS = 3600_000;
-/** Approving an app and adding or deleting a passkey need a passkey check at most this old (spec §4.3). */
+/** Approving an app, issuing an Inbox token and deleting a passkey need a passkey check at most this old (spec §4.3). */
 export const FRESH_AUTH_MS = 5 * 60_000;
 const USER_AGENT_MAX = 300;
 

@@ -74,6 +74,18 @@ export function signInPage(view: { next: string; reason: 'signin' | 'fresh'; noP
   );
 }
 
+/** The step before registerPage when a signed-in owner adds a passkey. It waits for the click: it never starts by itself. */
+export function confirmAddPage(): string {
+  return page(
+    'Add a passkey',
+    `<h1>Add a passkey</h1>
+<p class="muted">First confirm with a passkey you already have. Then you create the new one.</p>
+<div class="actions"><button id="go" type="button" class="primary">Confirm with an existing passkey</button></div>
+<p id="status" class="muted" role="status"></p>`,
+    { mode: 'add' },
+  );
+}
+
 export function registerPage(view: { token: string; defaultName: string; next: string }): string {
   return page(
     'Add a passkey',

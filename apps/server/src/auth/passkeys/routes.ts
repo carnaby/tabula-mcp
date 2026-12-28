@@ -1,4 +1,4 @@
-import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
+import type { AuthenticationResponseJSON, PublicKeyCredentialRequestOptionsJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../../db/client.js';
@@ -6,17 +6,19 @@ import { parse } from '../../http/parse.js';
 import { type AuthContext, sameOrigin, sessionFromCookie } from '../authenticate.js';
 import { sessionCookie } from '../cookie.js';
 import { clientKey, FixedWindows } from '../rate-limit.js';
-import { createSession, deviceLabel, markVerified, SESSION_TTL_MS } from '../sessions.js';
-import { loginOptions, registrationOptions, verifyLogin, verifyRegistration } from './ceremony.js';
-import { findRegistration, type RegistrationKind } from './registrations.js';
-import { cleanPasskeyName } from './store.js';
+import { createSession, deviceLabel, markVerified, SESSION_TTL_MS, type UiSession } from '../sessions.js';
+import {
+  type AssertionFor, assertionOptions, loginOptions, registrationOptions, verifyAssertion, verifyLogin, verifyRegistration,
+} from './ceremony.js';
+import { createRegistration, findRegistration, type RegistrationKind } from './registrations.js';
+import { challengeBinding, cleanPasskeyName, type Passkey } from './store.js';
 
 const MINUTE = 60_000;
 /** Spec §7: failed passkey checks and registration-link attempts, per address and minute. */
 const MAX_FAILURES = 10;
 const MAX_LINK_FAILURES = 10;
-/** Sign-in challenges per address and minute: each one is a database row until it expires. */
-const MAX_LOGIN_OPTIONS = 30;
+/** Challenges for a sign-in or for adding a passkey, per address and minute: each one is a database row until it expires. */
+const MAX_ASSERTION_OPTIONS = 30;
 
 export type LinkLookup =
   | { ok: true; registration: { id: string; kind: RegistrationKind } }
@@ -52,11 +54,14 @@ export const passkeyResponse = z.looseObject({
 const LINK_INVALID = { error: 'link_invalid', message: 'this registration link is invalid, used or expired; ask for a new one' };
 const LINK_ATTEMPTS = { error: 'too_many_requests', message: 'too many registration attempts; wait a minute' };
 
+/** The signature permits this session to add one passkey, and nothing else. */
+const addingIn = (session: UiSession): AssertionFor => ({ purpose: 'add', binding: challengeBinding(['add', session.id]) });
+
 /** The JSON half of the passkey ceremonies; the pages and /auth/passkey.js call them (same origin only). */
 export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & { links: RegistrationLinks }): void {
   const { db, auth, links } = ctx;
   const failures = new FixedWindows(MINUTE);
-  const loginOptionCalls = new FixedWindows(MINUTE);
+  const optionCalls = new FixedWindows(MINUTE);
 
   const requireOrigin = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!sameOrigin(req, auth)) return reply.code(403).send({ error: 'forbidden', message: 'cross-origin request refused' });
@@ -78,28 +83,62 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
     reply.header('Set-Cookie', sessionCookie(auth, token, SESSION_TTL_MS));
   };
 
-  app.post('/auth/passkey/login/options', { onRequest: requireOrigin }, async (req, reply) => {
-    const now = new Date();
-    if (loginOptionCalls.add(clientKey(req), now.getTime()) > MAX_LOGIN_OPTIONS) {
+  /** Answers with the options to sign, within the limit that signing in and adding a passkey share. */
+  const sendOptions = async (req: FastifyRequest, reply: FastifyReply, now: Date, issue: () => Promise<PublicKeyCredentialRequestOptionsJSON>) => {
+    if (optionCalls.add(clientKey(req), now.getTime()) > MAX_ASSERTION_OPTIONS) {
       return reply.code(429).header('retry-after', '60').send({ error: 'too_many_requests', message: 'too many sign-in attempts from this address; wait a minute' });
     }
-    return { options: await loginOptions(db, auth, now) };
+    return { options: await issue() };
+  };
+  /** Whether `verify` accepted the signature in the body, within the shared limit of failures; false once the refusal was sent. */
+  const acceptSignature = async (
+    req: FastifyRequest, reply: FastifyReply, now: Date, verify: (response: AuthenticationResponseJSON) => Promise<Passkey | null>,
+  ): Promise<boolean> => {
+    const key = clientKey(req);
+    if (failures.count(key, now.getTime()) >= MAX_FAILURES) {
+      reply.code(429).header('retry-after', '60').send({ error: 'too_many_requests', message: 'too many failed sign-ins from this address; wait a minute' });
+      return false;
+    }
+    const { response } = parse(z.object({ response: passkeyResponse }), req.body);
+    if (await verify(response as unknown as AuthenticationResponseJSON)) return true;
+    failures.add(key, now.getTime());
+    reply.code(400).send({ error: 'passkey_rejected', message: 'the passkey was not accepted; try again' });
+    return false;
+  };
+  /** The live session of the cookie, however old its passkey check is; undefined once the refusal was sent. */
+  const requireSession = async (req: FastifyRequest, reply: FastifyReply, now: Date) => {
+    const found = await sessionFromCookie(ctx, req, reply, now);
+    if (!found) reply.code(401).send({ error: 'unauthorized' });
+    return found?.session;
+  };
+
+  app.post('/auth/passkey/login/options', { onRequest: requireOrigin }, (req, reply) => {
+    const now = new Date();
+    return sendOptions(req, reply, now, () => loginOptions(db, auth, now));
   });
 
   app.post('/auth/passkey/login/verify', { onRequest: requireOrigin, bodyLimit: 16 * 1024 }, async (req, reply) => {
-    const key = clientKey(req);
     const now = new Date();
-    if (failures.count(key, now.getTime()) >= MAX_FAILURES) {
-      return reply.code(429).header('retry-after', '60').send({ error: 'too_many_requests', message: 'too many failed sign-ins from this address; wait a minute' });
-    }
-    const { response } = parse(z.object({ response: passkeyResponse }), req.body);
-    const passkey = await verifyLogin(db, auth, response as unknown as AuthenticationResponseJSON, now);
-    if (!passkey) {
-      failures.add(key, now.getTime());
-      return reply.code(400).send({ error: 'passkey_rejected', message: 'the passkey was not accepted; try again' });
-    }
+    if (!(await acceptSignature(req, reply, now, (response) => verifyLogin(db, auth, response, now)))) return reply;
     await signIn(req, reply, now);
     return { ok: true };
+  });
+
+  // Adding a passkey: a session is not enough, however fresh, or a script in the signed-in page could register a key of
+  // its own. The signature gives a single-use permission to register one; it neither starts nor refreshes a session.
+  app.post('/auth/passkey/add/options', { onRequest: requireOrigin }, async (req, reply) => {
+    const now = new Date();
+    const session = await requireSession(req, reply, now);
+    if (!session) return reply;
+    return sendOptions(req, reply, now, () => assertionOptions(db, auth, addingIn(session), now));
+  });
+
+  app.post('/auth/passkey/add/verify', { onRequest: requireOrigin, bodyLimit: 16 * 1024 }, async (req, reply) => {
+    const now = new Date();
+    const session = await requireSession(req, reply, now);
+    if (!session) return reply;
+    if (!(await acceptSignature(req, reply, now, (response) => verifyAssertion(db, auth, addingIn(session), response, now)))) return reply;
+    return { token: await createRegistration(db, 'add', now) };
   });
 
   app.post('/auth/passkey/register/options', { onRequest: requireOrigin }, async (req, reply) => {

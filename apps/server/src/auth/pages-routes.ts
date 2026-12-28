@@ -1,11 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { type AuthContext, sessionFromCookie } from './authenticate.js';
 import { PASSKEY_SCRIPT } from './browser-script.js';
-import { messagePage, PAGES_CSS, registerPage, safeNext, sendPage, signInPage } from './pages.js';
-import { createRegistration } from './passkeys/registrations.js';
+import { confirmAddPage, messagePage, PAGES_CSS, registerPage, safeNext, sendPage, signInPage } from './pages.js';
 import type { RegistrationLinks } from './passkeys/routes.js';
 import { countPasskeys } from './passkeys/store.js';
-import { deviceLabel, isFresh } from './sessions.js';
+import { deviceLabel } from './sessions.js';
 
 /** The server-rendered sign-in and passkey registration pages, and the one script and stylesheet they load. */
 export async function registerAuthPages(app: FastifyInstance, ctx: AuthContext & { links: RegistrationLinks }): Promise<void> {
@@ -33,17 +32,16 @@ export async function registerAuthPages(app: FastifyInstance, ctx: AuthContext &
     if (!found.ok) {
       return sendPage(reply, 400, messagePage('Link not valid', 'This registration link is invalid, used or expired. Restarting the server or running "node dist/admin.js passkey-link" prints a new one.'));
     }
-    return sendPage(reply, 200, registerPage({ token: req.params.token, defaultName: device(req.headers['user-agent']), next: '/' }));
+    const next = found.registration.kind === 'add' ? '/#/security' : '/';
+    return sendPage(reply, 200, registerPage({ token: req.params.token, defaultName: device(req.headers['user-agent']), next }));
   });
 
-  // Another passkey for a signed-in owner: a fresh passkey check first (spec §4.3), then a single-use permission.
+  // Another passkey for a signed-in owner. Opening the page permits nothing: the permission comes from
+  // /auth/passkey/add/verify, for a signature by an existing passkey.
   app.get('/passkey/add', async (req, reply) => {
-    const now = new Date();
-    const found = await sessionFromCookie(ctx, req, reply, now);
-    if (!found || !isFresh(found.session, now)) {
+    if (!(await sessionFromCookie(ctx, req, reply, new Date()))) {
       return reply.header('cache-control', 'no-store').redirect(`/signin?next=${encodeURIComponent('/passkey/add')}&reason=fresh`, 302);
     }
-    const token = await createRegistration(db, 'add', now);
-    return sendPage(reply, 200, registerPage({ token, defaultName: device(req.headers['user-agent']), next: '/#/security' }));
+    return sendPage(reply, 200, confirmAddPage());
   });
 }

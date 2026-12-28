@@ -881,6 +881,22 @@ describe('tabula history', { timeout: 60_000 }, () => {
     expect(existsSync(join(a, 'docs', 'brand-new.md'))).toBe(false);
   });
 
+  it('refuses --output onto a file git tracks, inside "sync" or not', async () => {
+    const a = await pushed();
+    writeFile(a, 'docs/tracked.md', 'tracked\n');
+    git(a, 'add', '-f', 'docs/tracked.md');
+    git(a, 'commit', '-q', '-m', 'tracked');
+    const targets = ['.gitignore', 'docs/tracked.md'];
+    if (process.platform === 'win32') targets.push('.GITIGNORE', 'DOCS/Tracked.md');
+    for (const target of targets) {
+      const r = await history(a, PATH, '1', '--output', target);
+      expect(r.code, target).toBe(1);
+      expect(r.stderr, target).toContain(`${target} is tracked by git; write the version somewhere else`);
+    }
+    expect(readText(a, '.gitignore')).toBe('docs/\n.env\n');
+    expect(readText(a, 'docs/tracked.md')).toBe('tracked\n');
+  });
+
   it('shows a deleted file as deleted and still prints its versions', async () => {
     const a = await pushed();
     expect((await runCli(['rm', PATH], { cwd: a, env: env() })).code).toBe(0);

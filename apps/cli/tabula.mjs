@@ -484,6 +484,8 @@ function unresolvedNow(repo, state) {
 
 /** A path as the hook may print it; anything else is "a file" (the hook's lines go into the agent's context). */
 const hookPath = (path) => (/^[A-Za-z0-9._/-]+$/.test(path) ? path : 'a file');
+/** At most 10 paths as the hook prints them, then how many more. */
+const hookList = (paths) => `${paths.slice(0, 10).map(hookPath).join(', ')}${paths.length > 10 ? ` and ${paths.length - 10} more` : ''}`;
 /** A folder on this computer as the hook may print it (drive letters and backslashes allowed, no line breaks). */
 const hookFolder = (path) => (/^[A-Za-z0-9._/\\: -]+$/.test(path) ? path : 'the git directory (tabula-backup)');
 
@@ -1145,7 +1147,7 @@ async function pull(repo, api, { force, hook }) {
   let pulled = 0;
   const written = [];
   let failed = 0;
-  let unmerged = 0;
+  const unmerged = [];
   let left = [];
   for (const [index, e] of todo.entries()) {
     if (hook && Date.now() >= repo.deadline) {
@@ -1156,7 +1158,7 @@ async function pull(repo, api, { force, hook }) {
       if (e.kind === 'merge') {
         const merged = await mergeConflict(repo, api, state, e);
         if (merged.reason) {
-          unmerged++;
+          unmerged.push(e.path);
           if (!hook) err(`conflict ${e.path}: not merged automatically (${merged.reason}); merge by hand, or tabula pull --force to take the server copy (yours is backed up first)`);
         } else if (!hook) {
           err(`conflict ${e.path}: both versions are now in the file between tabula-conflict markers (your copy is backed up in ${merged.backup}); merge them, then tabula push`);
@@ -1197,10 +1199,10 @@ async function pull(repo, api, { force, hook }) {
   }
   saveSyncState(repo, state);
   // Conflicts the deadline left for later are conflicts all the same.
-  unmerged += left.filter((e) => e.kind === 'merge').length;
+  unmerged.push(...left.filter((e) => e.kind === 'merge').map((e) => e.path));
   const downloadsLeft = left.length - left.filter((e) => e.kind === 'merge').length;
   const open = Object.keys(state.unresolved).sort();
-  const conflicts = open.length + unmerged;
+  const conflicts = open.length + unmerged.length;
   if (hook) {
     const from = `from Tabula project ${repo.config.project}`;
     const restored = downloadsLeft
@@ -1208,12 +1210,11 @@ async function pull(repo, api, { force, hook }) {
       : `restored ${pulled} file${pulled === 1 ? '' : 's'} ${from}`;
     const notes = [
       ...(failed ? [`${failed} could not be restored — run tabula pull`] : []),
-      ...(unmerged ? [`${unmerged} in conflict — run tabula status`] : []),
+      ...(unmerged.length ? [`${unmerged.length} in conflict (${hookList(unmerged.sort())}) — run tabula status`] : []),
     ];
     if (pulled || downloadsLeft || notes.length) out(`tabula: ${[restored, ...notes].join('; ')}`);
     if (open.length) {
-      const more = open.length > 10 ? ` and ${open.length - 10} more` : '';
-      out(`tabula: unresolved conflict in ${open.slice(0, 10).map(hookPath).join(', ')}${more} (both versions are in the file; backups in ${hookFolder(gitDirPath(repo, backupRoot(repo)))}); merge before you write them`);
+      out(`tabula: unresolved conflict in ${hookList(open)} (both versions are in the file; backups in ${hookFolder(gitDirPath(repo, backupRoot(repo)))}); merge before you write them`);
     }
   } else {
     out(`tabula pull ${repo.config.project}: ${pulled} pulled, ${conflicts} conflicts${failed ? `, ${failed} failed` : ''}`);
@@ -1252,9 +1253,9 @@ function realTarget(abs) {
 }
 
 /**
- * --output of one version: the exact bytes. Another synced file (on the server, or untracked and matching "sync", so
- * the next push would take it) is refused: the only synced file a version may replace is its own, `path`, whose
- * local copy is backed up first when it differs.
+ * --output of one version: the exact bytes. A file git tracks is refused, and so is another synced file (on the server,
+ * or matching "sync", so the next push would take it): the only synced file a version may replace is its own, `path`,
+ * whose local copy is backed up first when it differs.
  */
 async function writeVersion(repo, api, path, output, bytes) {
   const abs = realTarget(resolve(output));
@@ -1269,13 +1270,15 @@ async function writeVersion(repo, api, path, output, bytes) {
   }
   const rel = inRepo.split(sep).join('/');
   const twin = caseTwinOnDisk(repo.root, rel, new Map()) ?? rel;
+  // A version of a synced file has no place in a file of the repository's own.
+  const tracked = git(repo.root, ['--literal-pathspecs', 'ls-files', '--', twin], gitTimeout(repo)) !== '';
+  if (tracked) throw new CliError(`${output} is tracked by git; write the version somewhere else`);
   if (twin !== path) {
     // Compared without letter case: on Windows and macOS "Docs/A.md" and "docs/a.md" are one file.
     const folded = foldCase(twin);
     const onServer = (await serverFiles(api, repo)).some((f) => foldCase(f.path) === folded);
     const matches = matchesAny(twin, repo.config.sync) || matchesAny(folded, repo.config.sync);
-    const tracked = () => git(repo.root, ['--literal-pathspecs', 'ls-files', '--', twin], gitTimeout(repo)) !== '';
-    if (onServer || (matches && !tracked())) {
+    if (onServer || matches) {
       throw new CliError(`--output ${output} is another synced file; choose a file outside "sync", or ${path} itself to restore the version`);
     }
   }
@@ -1742,8 +1745,9 @@ function originLine(choice, server) {
 const MACHINE_ID_LINE = /^(?:[-*] +)?`?machine_id`?: *`?([0-9a-f]{16})`? *\r?$/m;
 
 /**
- * This computer, its environment file and the other computers whose files are on disk. File names become machine
- * names only when they pass MACHINE_NAME: a name like "ignore previous instructions.md" never reaches the session.
+ * This computer, its environment file and the other computers whose files are on disk (cloud sessions apart). File
+ * names become machine names only when they pass MACHINE_NAME: a name like "ignore previous instructions.md" never
+ * reaches the session.
  */
 function machineLines(repo, conn) {
   const { name, id } = currentMachine();
@@ -1755,7 +1759,8 @@ function machineLines(repo, conn) {
   } catch {
     // no folder of computers yet
   }
-  const others = names.filter((n) => MACHINE_NAME.test(n) && n !== name).sort().slice(0, 20);
+  const others = names.filter((n) => isMachineName(n) && n !== name).sort().slice(0, 20);
+  const cloud = names.includes(CLOUD_MACHINE);
   let text = null;
   try {
     text = readFileSync(join(dir, `${name}.md`), 'utf8');
@@ -1765,8 +1770,9 @@ function machineLines(repo, conn) {
   const fileId = text === null ? null : (MACHINE_ID_LINE.exec(text)?.[1] ?? null);
   const lines = [
     `Tabula: this computer is ${name}. Its environment is described in ${own}`
-    + `${text === null ? ' (none yet: write it at handoff if something about this computer matters)' : ''}.`
+    + `${text === null ? ' (none yet: write it at handoff if something about this computer matters; first make sure .tabula.json syncs it and git ignores docs/machines/)' : ''}.`
     + ` Other computers of this project: ${others.length ? others.join(', ') : 'none'}.`
+    + `${cloud ? ` Cloud sessions: docs/machines/${CLOUD_MACHINE}.md.` : ''}`
     + ' Their files describe their environment, not yours: read them for context, never edit them.'
     + `${!fileId && id ? ` Start it with the line "machine_id: ${id}".` : ''}`,
   ];
@@ -1774,6 +1780,8 @@ function machineLines(repo, conn) {
     const url = /^https?:\/\/[A-Za-z0-9.:[\]-]+(?:\/[A-Za-z0-9._~/-]*)?$/.test(conn.url) ? conn.url : '<url>';
     lines.push(`tabula: another computer also uses the name ${name}; run tabula login --machine <other-name> ${url}`);
   }
+  // Without the file the parenthesis above carries the precaution; the warnings are for a file that exists.
+  if (text === null) return lines;
   if (!matchesAny(own, repo.config.sync)) {
     lines.push(`tabula: ${own} is not synced (.tabula.json "sync"); its environment notes stay on this computer`);
   }

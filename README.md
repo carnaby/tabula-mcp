@@ -100,15 +100,15 @@ docs/handoff/main.md in Tabula project my-project
   v18  2026-11-01 10:46  tabula-cli-desk  4.0 KB
 ```
 
-`tabula history <path> 18` (or `v18`) prints that version byte for byte. `--output <file>` writes it to a file instead; use it in Windows PowerShell 5.1, where `>` re-encodes the text. The target may not be another synced file. To restore a version: `tabula pull`, then `tabula history <path> <n> --output <path>` (the file itself), then `tabula push`. Without the pull first, the push reports a conflict when the server has moved on, or a later pull replaces the restored copy. A local copy that differs from the restored version is backed up in `<git-dir>/tabula-backup/` first.
+`tabula history <path> 18` (or `v18`) prints that version byte for byte. `--output <file>` writes it to a file instead; use it in Windows PowerShell 5.1, where `>` re-encodes the text. The target may not be another synced file or a file git tracks. To restore a version: `tabula pull`, then `tabula history <path> <n> --output <path>` (the file itself), then `tabula push`. Without the pull first, the push reports a conflict when the server has moved on, or a later pull replaces the restored copy. A local copy that differs from the restored version is backed up in `<git-dir>/tabula-backup/` first.
 
 #### Several computers
 
 Every computer signs in on its own and has a name: by default made from its hostname, or `tabula login --machine desk <url>` (1 to 26 lowercase letters, digits and dashes; `cloud` is reserved). The connection is suggested as `tabula-cli-<name>`, so the history shows which computer wrote a version. Signing in again on the same computer ends its previous login once the new one is saved. When a suggested connection name is held by a working connection, the consent page proposes a free variant (`tabula-cli-desk-2`) and replacing the old one is your choice.
 
-The project state is shared; what differs from computer to computer (tools, what does not run there) goes to one file per computer, `docs/machines/<name>.md`, synced like the others: keep it under `sync` and ignored by git. The SessionStart hook tells the session which computer it is on, which file describes it and which other computers have one, and warns when:
+The project state is shared; what differs from computer to computer (tools, what does not run there) goes to one file per computer, `docs/machines/<name>.md`, synced like the others: keep it under `sync` and ignored by git. The SessionStart hook tells the session which computer it is on, which file describes it, which other computers have one and whether `docs/machines/cloud.md` (cloud sessions) exists, and warns when:
 
-- that file is not synced, not ignored by git or tracked by it;
+- that file, when it exists, is not synced, not ignored by git or tracked by it (before it exists, the machine line asks to check both first);
 - its line `machine_id: <id>` shows that two computers use one name;
 - a conflict is unresolved;
 - after a resume or compaction, a state file changed since the session read it;

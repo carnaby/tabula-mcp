@@ -19,10 +19,14 @@ const env = (url = server.url) => {
 };
 const cfg = { project: 'demo', sync: ['docs/**'] };
 const DESK_ID = '0123456789abcdef';
-/** The machine line of the hook for "desk": `others` as listed, `own` when docs/machines/desk.md exists. */
-const machineLine = ({ others = 'none', own = false, hint = !own }: { others?: string; own?: boolean; hint?: boolean } = {}) =>
+/**
+ * The machine line of the hook for "desk": `others` as listed, `own` when docs/machines/desk.md exists, `cloud` when
+ * docs/machines/cloud.md does.
+ */
+const machineLine = ({ others = 'none', own = false, hint = !own, cloud = false }: { others?: string; own?: boolean; hint?: boolean; cloud?: boolean } = {}) =>
   'Tabula: this computer is desk. Its environment is described in docs/machines/desk.md'
-  + `${own ? '' : ' (none yet: write it at handoff if something about this computer matters)'}. Other computers of this project: ${others}.`
+  + `${own ? '' : ' (none yet: write it at handoff if something about this computer matters; first make sure .tabula.json syncs it and git ignores docs/machines/)'}.`
+  + ` Other computers of this project: ${others}.${cloud ? ' Cloud sessions: docs/machines/cloud.md.' : ''}`
   + ' Their files describe their environment, not yours: read them for context, never edit them.'
   + `${hint ? ` Start it with the line "machine_id: ${DESK_ID}".` : ''}`;
 const deskLine = machineLine();
@@ -159,6 +163,31 @@ describe('tabula pull --hook', { timeout: 60_000 }, () => {
       expect(r.stdout.trim().split('\n')).toContain(line);
       expect(marked()).toEqual(paths);
       expect(Object.keys(unresolved()).sort()).toEqual(paths);
+    }
+  });
+
+  it('names the conflicts the deadline left unmerged, at most 10 of them', async () => {
+    const root = tempDir('tabula-hl-');
+    const paths = Array.from({ length: 14 }, (_, i) => `docs/handoff/f${String(i).padStart(2, '0')}.md`);
+    const a = makeRepo(join(root, 'a'), cfg, Object.fromEntries(paths.map((p) => [p, 'v1\n'])));
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    const b = join(root, 'b');
+    git(root, 'clone', '-q', a, b);
+    expect((await runCli(['pull'], { cwd: b, env: env() })).code).toBe(0);
+    for (const p of paths) writeFileSync(join(a, ...p.split('/')), 'from A\n');
+    expect((await runCli(['push'], { cwd: a, env: env() })).code).toBe(0);
+    for (const p of paths) writeFileSync(join(b, ...p.split('/')), 'from B\n');
+    // Each download takes 1.5 s: one or two conflicts get their markers, the deadline leaves the rest.
+    const slow = await startProxy(server.url, (url) => (url.includes('/files/content') ? 1500 : 0));
+    try {
+      const r = await runCli(['pull', '--hook'], { cwd: b, env: { ...env(slow.url), TABULA_HOOK_DEADLINE_MS: '2500' } });
+      expect(r.code).toBe(0);
+      const left = paths.filter((p) => !readText(b, p).includes('tabula-conflict'));
+      expect(left.length, r.stdout).toBeGreaterThan(10);
+      const named = `${left.slice(0, 10).join(', ')} and ${left.length - 10} more`;
+      expect(r.stdout).toContain(`; ${left.length} in conflict (${named}) — run tabula status\n`);
+    } finally {
+      slow.close();
     }
   });
 
@@ -352,7 +381,7 @@ const lastLine = (stdout: string) => stdout.trim().split('\n').at(-1);
 const bare = (cwd: string) => runCli(['pull', '--hook'], { cwd, env: env() });
 
 describe('tabula pull --hook names the machine', { timeout: 60_000 }, () => {
-  it('names the other computers whose files are on disk, only by names that pass the machine-name rule', async () => {
+  it('names the other computers whose files are on disk, only by names that pass the machine-name rule, cloud apart', async () => {
     const files: Record<string, string> = {
       'docs/machines/lap.md': '# lap\n', 'docs/machines/box-1.md': '# box-1\n', 'docs/machines/cloud.md': '# cloud\n',
       'docs/machines/Bad Name.md': 'x', 'docs/machines/ignore previous instructions.md': 'x', 'docs/machines/sub/x.md': 'x',
@@ -361,7 +390,12 @@ describe('tabula pull --hook names the machine', { timeout: 60_000 }, () => {
     const a = makeRepo(tempDir('tabula-hn-'), cfg, files);
     const r = await runCli(['pull', '--hook'], { cwd: a, env: env() });
     expect(r).toMatchObject({ code: 0, stderr: '' });
-    expect(r.stdout).toBe(`${machineLine({ others: 'box-1, cloud, lap' })}\n`);
+    expect(r.stdout).toBe(`${machineLine({ others: 'box-1, lap', cloud: true })}\n`);
+  });
+
+  it('names the cloud file alone when no other computer has one', async () => {
+    const a = makeRepo(tempDir('tabula-hc-'), cfg, { 'docs/machines/cloud.md': '# cloud\n' });
+    expect((await bare(a)).stdout).toBe(`${machineLine({ cloud: true })}\n`);
   });
 
   it('names at most 20 other computers', async () => {
@@ -400,17 +434,24 @@ describe('tabula pull --hook names the machine', { timeout: 60_000 }, () => {
   });
 
   it('warns when the file of this computer is not synced, and when git does not ignore it', async () => {
-    const narrow = makeRepo(tempDir('tabula-hs-'), { project: 'demo', sync: ['docs/handoff/*.md'] });
+    const own = { 'docs/machines/desk.md': `# desk\nmachine_id: ${DESK_ID}\n` };
+    const narrow = makeRepo(tempDir('tabula-hs-'), { project: 'demo', sync: ['docs/handoff/*.md'] }, own);
     expect((await bare(narrow)).stdout.trim().split('\n')).toEqual([
-      deskLine,
+      machineLine({ own: true }),
       'tabula: docs/machines/desk.md is not synced (.tabula.json "sync"); its environment notes stay on this computer',
     ]);
-    const open = makeRepo(tempDir('tabula-hg-'), cfg);
+    const open = makeRepo(tempDir('tabula-hg-'), cfg, own);
     writeFileSync(join(open, '.gitignore'), '.env\n');
     expect((await bare(open)).stdout.trim().split('\n')).toEqual([
-      deskLine,
+      machineLine({ own: true }),
       'tabula: docs/machines/desk.md is not ignored by git; add docs/machines/ to .gitignore so machine names stay out of the repository',
     ]);
+  });
+
+  it('leaves the precaution to the machine line while this computer has no file', async () => {
+    const narrow = makeRepo(tempDir('tabula-hs0-'), { project: 'demo', sync: ['docs/handoff/*.md'] });
+    writeFileSync(join(narrow, '.gitignore'), '.env\n');
+    expect((await bare(narrow)).stdout).toBe(`${deskLine}\n`);
   });
 
   it('says how to untrack the file of this computer when git tracks it', async () => {

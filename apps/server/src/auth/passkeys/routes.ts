@@ -2,6 +2,7 @@ import type { AuthenticationResponseJSON, PublicKeyCredentialRequestOptionsJSON,
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../../db/client.js';
+import { isForeignKeyViolation } from '../../domain/errors.js';
 import { parse } from '../../http/parse.js';
 import { type AuthContext, sameOrigin, sessionFromCookie } from '../authenticate.js';
 import { sessionCookie } from '../cookie.js';
@@ -109,10 +110,11 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
     reply.code(400).send({ error: 'passkey_rejected', message: 'the passkey was not accepted; try again' });
     return false;
   };
+  const signInAgain = (reply: FastifyReply) => reply.code(401).send({ error: 'unauthorized', message: 'sign in again' });
   /** The live session of the cookie, however old its passkey check is; undefined once the refusal was sent. */
   const requireSession = async (req: FastifyRequest, reply: FastifyReply, now: Date) => {
     const found = await sessionFromCookie(ctx, req, reply, now);
-    if (!found) reply.code(401).send({ error: 'unauthorized', message: 'sign in again' });
+    if (!found) signInAgain(reply);
     return found?.session;
   };
 
@@ -142,7 +144,13 @@ export function registerPasskeyRoutes(app: FastifyInstance, ctx: AuthContext & {
     const session = await requireSession(req, reply, now);
     if (!session) return reply;
     if (!(await acceptSignature(req, reply, now, (response) => verifyAssertion(db, auth, addingIn(session), response, now)))) return reply;
-    return { token: await createRegistration(db, 'add', now, session.id) };
+    try {
+      return { token: await createRegistration(db, 'add', now, session.id) };
+    } catch (e) {
+      // The session, the only row the permission refers to, was signed out since the check above.
+      if (isForeignKeyViolation(e)) return signInAgain(reply);
+      throw e;
+    }
   });
 
   app.post('/auth/passkey/register/options', { onRequest: requireOrigin }, async (req, reply) => {

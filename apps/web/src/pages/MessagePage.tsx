@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
 import { statedModel, TimeAgo } from '../features/common';
 import { CopyRefButton } from '../features/CopyRefButton';
@@ -73,6 +73,8 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
   const [busy, setBusy] = useState<'save' | 'approve' | null>(null);
   const [formatted, setFormatted] = useState<ReadonlySet<TextKey>>(new Set());
   const approveWithPasskey = useApprove();
+  /** Removes the toast of the last failed attempt, so that it does not stay beside the result of the next one. */
+  const clearFailure = useRef<(() => void) | null>(null);
   const text = reply.trim();
   // While the owner is writing, has chosen or is confirming with a passkey (its window takes the focus and returns it),
   // the message does not change under them when the window regains focus.
@@ -104,14 +106,15 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
   const action: Action | '' = chosen ?? (closed ? '' : 'reply');
   const canSend = action === 'reply' || action === 'rejected' ? !!text : action !== '';
   const approvable = isApprovable(m);
-  // While the message loads (after an own save too) the version on screen may be an old one, which cannot be approved.
-  const canApprove = action === 'reply' && !read.changed && formatted.size === 0 && !loaded.loading;
+  // Not during every load: a click that brings the window into focus starts one and must still approve.
+  const canApprove = action === 'reply' && !read.changed && !read.outdated && formatted.size === 0;
 
   /** The version on screen and the typed text: what a change applies to and, for an approval, what the passkey signs. */
   const seen = { expected_version: m.version, ...(text && { reply: text }) };
 
   const submit = async (kind: 'save' | 'approve', change: () => Promise<MessageSummary | null>) => {
     setBusy(kind);
+    clearFailure.current?.();
     try {
       const saved = await change();
       // Null: the owner left the page during an approval, so there is nothing to say or to change here.
@@ -122,9 +125,12 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
       setChoice(null);
       invalidate('messages');
     } catch (e) {
-      if (kind === 'approve' && isPasskeyCancelled(e)) return notify('Nothing was approved.');
+      if (kind === 'approve' && isPasskeyCancelled(e)) {
+        clearFailure.current = notify('Nothing was approved.', { tone: 'neutral' });
+        return;
+      }
       const changed = e instanceof ApiError && e.status === 409;
-      notify(changed ? 'The message changed meanwhile. Look at it again; your text is kept.' : (e as Error).message, { tone: 'danger' });
+      clearFailure.current = notify(changed ? 'The message changed meanwhile. Look at it again; your text is kept.' : (e as Error).message, { tone: 'danger' });
       if (changed || e instanceof ApprovalAnswerLost) loaded.reload();
     } finally {
       setBusy(null);

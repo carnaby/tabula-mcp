@@ -22,7 +22,11 @@ export const PASSKEY_SCRIPT = String.raw`'use strict';
     return fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (data) {
-          if (!r.ok) throw new Error(data.message || 'The server refused the request.');
+          if (!r.ok) {
+            var refused = new Error(data.message || 'The server refused the request.');
+            refused.code = data.error;
+            throw refused;
+          }
           return data;
         });
       });
@@ -95,15 +99,18 @@ export const PASSKEY_SCRIPT = String.raw`'use strict';
       status('Done.');
       location.assign(next);
     }
-    function create(control, token) {
+    // expired: what to say, instead of the server's text about a registration link, when the permission ran out.
+    function create(control, token, expired) {
       run(control, 'Follow your browser to create the passkey…', function () {
-        return register(token, document.getElementById('name').value);
+        return register(token, document.getElementById('name').value).catch(function (e) {
+          throw expired && e.code === 'link_invalid' ? new Error(expired) : e;
+        });
       }, finish);
     }
     function confirmed(token) {
       // The permission lives only in this closure: never in the address, in the page or in storage.
       var control = document.getElementById('create-go');
-      control.addEventListener('click', function () { create(control, token); });
+      control.addEventListener('click', function () { create(control, token, 'The permission has expired. Reload the page and confirm again.'); });
       document.getElementById('confirm').hidden = true;
       document.getElementById('create').hidden = false;
       document.getElementById('name').focus();

@@ -5,7 +5,7 @@ import { age, copyText, fullDate } from '../../format';
 import { invalidate, useQuery } from '../../hooks/data';
 import { href } from '../../router';
 import type { Dashboard, Project, WaitingItem, WaitingTranscript } from '../../types';
-import { Badge, type BadgeTone, Button, ButtonLink, Icon, IconButton, type IconName, Skeleton, useConfirm, useToast } from '../../ui';
+import { Badge, type BadgeTone, Button, ButtonLink, Icon, IconButton, type IconName, Skeleton, ToastCopyText, useConfirm, useToast } from '../../ui';
 import { isDeclared, isExternal, senderText, senderTitle } from '../inbox/sender';
 import { closeReportMessage } from '../reports/closeReport';
 import { ProjectTag } from './ProjectTag';
@@ -99,7 +99,7 @@ function WaitingRow({
     if (prompt === undefined) return;
     const text = fillCopyPrompt(prompt, w.ref);
     if (await copyText(text)) notify('Copied');
-    else notify(`Copy failed — the text is: ${text}`, { tone: 'danger' });
+    else notify(<>Copy failed — the text is: <ToastCopyText>{text}</ToastCopyText></>, { tone: 'danger' });
   };
 
   const markDone = async () => {

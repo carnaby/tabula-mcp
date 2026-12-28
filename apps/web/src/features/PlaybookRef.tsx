@@ -1,6 +1,6 @@
 import { REF_PREFIX } from '@tabula/shared/refs';
 import { copyText } from '../format';
-import { cx, IconButton, useToast } from '../ui';
+import { cx, IconButton, ToastCopyText, useToast } from '../ui';
 
 /** What a playbook is, next to the Playbooks filter and the Slug field. */
 export function PlaybookHint() {
@@ -26,7 +26,7 @@ export function PlaybookRef({ slug, size }: { slug: string; size?: 'md' | 'sm' }
           e.preventDefault();
           e.stopPropagation();
           if (await copyText(ref)) notify(`Copied ${ref}`);
-          else notify(`Copy failed — the reference is ${ref}`, { tone: 'danger' });
+          else notify(<>Copy failed — the reference is <ToastCopyText>{ref}</ToastCopyText></>, { tone: 'danger' });
         }}
       />
     </span>

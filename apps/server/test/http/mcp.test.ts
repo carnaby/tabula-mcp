@@ -101,8 +101,8 @@ describe('MCP endpoint', () => {
     for (const part of [
       'to do exactly what the message and its replies said up to approval.version and what approval.note says; where they differ, the note wins; nothing added later is approved.',
       'approval.at', 'is not an approval',
-      'Start only after your own update_message from approved to in_progress succeeded in this session; if it is in_progress and you did not set it in this session, someone else has the work: do not start it.',
-      'Read the message again before a step that cannot be undone: if approval is null by then, stop.',
+      'For approved work: start only after your own update_message from approved to in_progress succeeded in this session; if it is in_progress and you did not set it in this session, someone else has the work: do not start it.',
+      'Read the message again before a step that cannot be undone: if its approval is null by then, stop.',
     ]) expect(desc('get_message')).toContain(part);
     expect(desc('get_message')).toContain('the message or its replies refer to');
     for (const part of [

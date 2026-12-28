@@ -752,7 +752,7 @@ a.t-btn { text-decoration: none; }
 
 /* ---------- Toasts ---------- */
 
-/* A toast may lie over a button of the page: clicks go through it, except on its own buttons. */
+/* A toast may lie over a button of the page: clicks go through it, except on its own buttons and on text to copy by hand. */
 .t-toasts {
   position: fixed;
   z-index: 100;
@@ -778,6 +778,8 @@ a.t-btn { text-decoration: none; }
 .t-toast--danger { background: var(--danger); color: #fff; }
 .t-toast .t-icon { margin-top: 1px; }
 .t-toast__msg { flex: 1; min-width: 0; padding-top: 1px; }
+/* One click or tap selects all of it and nothing around it. */
+.t-toast__copy { overflow-wrap: anywhere; cursor: text; pointer-events: auto; -webkit-user-select: all; user-select: all; }
 .t-toast .t-btn { --btn-bg: transparent; --btn-fg: inherit; --btn-border: transparent; --btn-hover: rgba(127, 127, 127, 0.2); height: 24px; pointer-events: auto; }
 @media (max-width: 640px) {
   .t-toasts { left: 16px; right: 16px; width: auto; bottom: max(16px, env(safe-area-inset-bottom)); }

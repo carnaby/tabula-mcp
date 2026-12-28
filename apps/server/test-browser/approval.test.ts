@@ -1,3 +1,4 @@
+import { refOf } from '@tabula/shared/refs';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { and, eq } from 'drizzle-orm';
@@ -5,7 +6,7 @@ import puppeteer, { type Browser, type BrowserContext, type CDPSession, type HTT
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRegistration } from '../src/auth/passkeys/registrations.js';
 import { countPasskeys } from '../src/auth/passkeys/store.js';
-import { messageEvents, passkeys } from '../src/db/schema.js';
+import { messageEvents, passkeyRegistrations, passkeys } from '../src/db/schema.js';
 import { approveMessage, createMessage, type Message, type MessageStatus, requireMessage, updateMessage } from '../src/domain/messages.js';
 import { seedProject, useTestDb } from '../test/helpers.js';
 import { useAuthServer } from '../test/oauth-flow.js';
@@ -131,6 +132,9 @@ const writeNote = (text: string) => page.type('.message-reply textarea', text);
 const note = () => page.$eval('.message-reply textarea', (el) => (el as HTMLTextAreaElement).value);
 const texts = (selector: string) => page.$$eval(selector, (els) => els.map((el) => el.textContent ?? ''));
 const toasts = () => texts('.t-toast__msg');
+/** What the icons of the toasts draw: a check mark for something that worked, a circled "i" for neutral news. */
+const toastIcons = () => page.$$eval('.t-toast > .t-icon', (els) => els.map((el) => (el.querySelector('circle') ? 'info' : el.innerHTML)));
+const CHECK_MARK = '<path d="M20 6 9 17l-5-5"></path>';
 /** Closes the one toast as a person would, with its own button. */
 const dismissToast = async () => {
   await click('Dismiss');
@@ -170,12 +174,14 @@ const holdSignature = () =>
     };
   });
 const releaseSignature = () => page.evaluate(() => (window as unknown as Probe).release());
-/** A prompt that stays open until cancelPrompt(). */
+/** The next prompt stays open until cancelPrompt(); the one after it is the browser's own again. */
 const holdPrompt = () =>
   page.evaluate(() => {
     const probe = window as unknown as Probe;
+    const real = navigator.credentials.get.bind(navigator.credentials);
     probe.prompts = [];
     navigator.credentials.get = () => {
+      navigator.credentials.get = real;
       probe.prompts.push({ ended: null });
       return new Promise((_, reject) => (probe.cancel = () => reject(new DOMException('', 'NotAllowedError'))));
     };
@@ -256,7 +262,7 @@ describe('approving a request with a passkey in a real browser', () => {
     expect(await approvalsOf(m)).toMatchObject([{ fromStatus: 'new', version: 2, reply: null }]);
   });
 
-  it('keeps the note when the prompt is cancelled', async () => {
+  it('keeps the note when the prompt is cancelled, and the next attempt approves', async () => {
     const m = await newProposal();
     await open(m);
     await holdPrompt();
@@ -267,12 +273,49 @@ describe('approving a request with a passkey in a real browser', () => {
     await cancelPrompt();
 
     await eventually(toasts).toEqual(['Nothing was approved.']);
-    // Nothing succeeded, so the toast has the neutral icon (a circle), not a check mark.
-    expect(await page.$$eval('.t-toast > .t-icon circle', (els) => els.length)).toBe(1);
+    // Nothing succeeded, so there is no check mark.
+    expect(await toastIcons()).toEqual(['info']);
+    // It would go away by itself after a while; the next attempt has to remove it.
+    await page.evaluate(() => (window.setTimeout = (() => 0) as unknown as typeof window.setTimeout));
     expect(await note()).toBe(NOTE);
     expect(await button(APPROVE)).toBe('enabled');
     expect(await stateOf(m)).toEqual(UNTOUCHED);
     expect(approvalsSent()).toBe(0);
+
+    await click(APPROVE);
+    await eventually(alerts).toContain('(version 2)');
+    expect(await toasts()).toEqual([]);
+    expect(await approvalsOf(m)).toMatchObject([{ version: 3, reply: NOTE }]);
+  });
+});
+
+describe('copying the reference of a message', () => {
+  it('confirms it with a check mark', async () => {
+    const m = await newMessage();
+    await open(m);
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} } }));
+    await click('Copy reference');
+    await eventually(toasts).toEqual([`Copied ${refOf(m.id)}`]);
+    expect(await toastIcons()).toEqual([CHECK_MARK]);
+  });
+
+  it('leaves the reference to select when it fails, and lets clicks beside it through', async () => {
+    const m = await newMessage();
+    await open(m);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => Promise.reject(new Error('no')) } });
+      document.execCommand = () => false;
+    });
+    await click('Copy reference');
+    await eventually(toasts).toEqual([`Copy failed — the reference is ${refOf(m.id)}`]);
+    await page.$eval('.t-toast', (el) => Promise.all(el.getAnimations().map((a) => a.finished)).then(() => undefined));
+    const beside = await page.$eval('.t-toast', (toast) => {
+      const r = toast.getBoundingClientRect();
+      return toast.contains(document.elementFromPoint(r.left + 4, r.top + 4));
+    });
+    expect(beside).toBe(false);
+    await page.click('.t-toast__copy');
+    expect(await page.evaluate(() => getSelection()!.toString())).toBe(refOf(m.id));
   });
 });
 
@@ -332,6 +375,20 @@ describe('an approval covers only what the owner has seen', () => {
     await click(APPROVE);
     await eventually(alerts).toContain('(version 3)');
     expect(await approvalsOf(m)).toMatchObject([{ version: 4 }]);
+    expect(await toasts()).toEqual([]);
+  });
+
+  it('takes the click while the message is only being refreshed', async () => {
+    const m = await newProposal();
+    await open(m);
+    let held = false;
+    const refresh = await holdFirst((req) => req.method() === 'GET' && req.url().endsWith(`/api/messages/${m.id}`));
+    void refresh.held.then(() => (held = true));
+    await refocusUntil(() => held);
+    expect(await button(APPROVE)).toBe('enabled');
+    await click(APPROVE);
+    await eventually(alerts).toContain('(version 2)');
+    expect(await approvalsOf(m)).toMatchObject([{ version: 3 }]);
     expect(await toasts()).toEqual([]);
   });
 
@@ -484,9 +541,10 @@ describe('a failed approval keeps the note and the button', () => {
     expect(await stateOf(m)).toEqual(UNTOUCHED);
     expect(await note()).toBe(NOTE);
     await eventually(() => button(APPROVE)).toBe('enabled');
-    await dismissToast();
     await click(APPROVE);
     await eventually(alerts).toContain('(version 2)');
+    // The toast of the failed attempt does not stay beside the approval.
+    expect(await toasts()).toEqual([]);
     expect(await approvalsOf(m)).toMatchObject([{ version: 3, reply: NOTE }]);
   };
 
@@ -649,6 +707,16 @@ describe('where the button is', () => {
 });
 
 describe('Security in a real browser', () => {
+  it('says what to do when the permission expired before the second step', async () => {
+    await page.goto(`${server.url}/passkey/add`);
+    await click('Confirm with an existing passkey');
+    await page.waitForSelector('#create-go', { visible: true });
+    await db.update(passkeyRegistrations).set({ expiresAt: new Date(Date.now() - 1000) });
+    await click('Create passkey');
+    await eventually(() => texts('#status')).toEqual(['The permission has expired. Reload the page and confirm again.']);
+    expect(await countPasskeys(db)).toBe(1);
+  });
+
   it('adds a second passkey on one address, with the permission only in memory', async () => {
     await page.goto(`${server.url}/#/security`);
     const visited: string[] = [];

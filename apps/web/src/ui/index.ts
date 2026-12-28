@@ -15,4 +15,4 @@ export { Popover } from './Popover';
 export { Segmented } from './Segmented';
 export { Tabs } from './Tabs';
 export { applyTheme, setTheme, useTheme, type ThemePref } from './theme';
-export { ToastProvider, useToast } from './Toast';
+export { ToastCopyText, ToastProvider, useToast } from './Toast';

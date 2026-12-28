@@ -43,6 +43,8 @@ export function useApprove() {
 export type ReadVersion = {
   /** Set when the message on screen is newer than what the owner has read. */
   changed: { from: number; to: number } | null;
+  /** The page still shows a version before the owner's own last change; the new one is loading. */
+  outdated: boolean;
   confirm: () => void;
   /** The owner's own change made this version. It says nothing about somebody else's change they have not read yet. */
   ownChange: (version: number) => void;
@@ -51,13 +53,16 @@ export type ReadVersion = {
 /** Follows which version of the message the owner has read: the first one shown, their own changes and what they confirm. */
 export function useReadVersion(shown: number | undefined): ReadVersion {
   const [read, setRead] = useState(shown);
+  const [own, setOwn] = useState(0);
   if (read === undefined && shown !== undefined) setRead(shown);
   // Right after an own change the page still shows the version before it.
   const changed = read !== undefined && shown !== undefined && shown > read ? { from: read, to: shown } : null;
   return {
     changed,
+    outdated: shown !== undefined && shown < own,
     confirm: () => setRead(shown),
     ownChange: (version) => {
+      setOwn(version);
       if (!changed) setRead(version);
     },
   };

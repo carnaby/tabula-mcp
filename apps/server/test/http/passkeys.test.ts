@@ -356,6 +356,35 @@ describe('adding a passkey', () => {
     expect(await addPermissions()).toEqual([]);
   });
 
+  it('refuses it too when the session ends right before the permission is stored', async () => {
+    const { key, cookie } = await registerPasskey(app, db);
+    const headers = { origin: TEST_PUBLIC_URL, cookie, ...from(32) };
+    // The permission is the only thing this request stores in a transaction.
+    const signedOut = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return async (...args: Parameters<typeof db.transaction>) => {
+            await db.delete(uiSessions);
+            return db.transaction(...args);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const racing = await buildApp({ config: testConfig({ publicUrl: TEST_PUBLIC_URL }), db: signedOut });
+    try {
+      const response = key.login(await addOptions(headers));
+      const res = await racing.inject({ method: 'POST', url: '/auth/passkey/add/verify', payload: { response }, headers });
+      expect(await db.select().from(uiSessions)).toEqual([]);
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toEqual({ error: 'unauthorized', message: 'sign in again' });
+      expect(await addPermissions()).toEqual([]);
+    } finally {
+      await racing.close();
+    }
+  });
+
   it('refuses a request without a session or from another site, even with a valid signature', async () => {
     const { key, cookie } = await registerPasskey(app, db);
     const response = key.login(await addOptions({ cookie, ...from(16) }));

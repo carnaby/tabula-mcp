@@ -140,6 +140,10 @@ export const api = {
   messageCounts: (signal?: S) => request<MessageCounts>('GET', '/messages/counts', undefined, signal),
   message: (id: string, signal?: S) => request<MessageDetail>('GET', `/messages/${id}`, undefined, signal),
   updateMessage: (id: string, patch: MessagePatch) => request<MessageSummary>('PATCH', `/messages/${id}`, patch),
+  approvalOptions: (id: string, b: { expected_version: number; reply?: string }) =>
+    request<{ options: PublicKeyCredentialRequestOptionsJSON }>('POST', `/messages/${id}/approval/options`, b),
+  approveMessage: (id: string, b: { expected_version: number; reply?: string; response: object }) =>
+    request<MessageSummary>('POST', `/messages/${id}/approval`, b),
   deleteMessage: (id: string) => request<void>('DELETE', `/messages/${id}`),
   messageTokens: (signal?: S) => request<MessageToken[]>('GET', '/message-tokens', undefined, signal),
   createMessageToken: (project: string, name: string) => request<{ token: MessageToken; value: string }>('POST', '/message-tokens', { project, name }),

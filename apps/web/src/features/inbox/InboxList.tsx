@@ -13,6 +13,7 @@ const STATUS_OPTIONS: { value: MessageStatusFilter; label: string }[] = [
   { value: 'new', label: 'New' },
   { value: 'in_progress', label: 'In progress' },
   { value: 'waiting', label: 'Waiting' },
+  { value: 'approved', label: 'Approved' },
   { value: 'archive', label: 'Archive' },
   { value: 'done', label: 'Done' },
   { value: 'rejected', label: 'Rejected' },

@@ -3,6 +3,8 @@ import { api, ApiError } from '../api';
 import { statedModel, TimeAgo } from '../features/common';
 import { CopyRefButton } from '../features/CopyRefButton';
 import { EditorBar } from '../features/EditorBar';
+import { ApprovalBanner, HiddenCharactersWarning, isApprovable } from '../features/inbox/Approval';
+import { HiddenText } from '../features/inbox/HiddenText';
 import { MESSAGE_TONE, statusText } from '../features/inbox/MessageCard';
 import { MessageText } from '../features/inbox/MessageText';
 import { hasSenderProject, isDeclared, isExternal, senderText, senderTitle } from '../features/inbox/sender';
@@ -13,6 +15,7 @@ import {
   MESSAGE_STATUS_LABEL, MESSAGE_WAITING_LABEL, type MessageDetail, type MessageEvent, type MessagePatch, type Project,
 } from '../types';
 import { Alert, Badge, Button, ButtonLink, EmptyState, Field, IconButton, Select, Skeleton, Textarea, useConfirm, useToast } from '../ui';
+import { isPasskeyCancelled, signWithPasskey } from '../webauthn';
 
 type Action = 'reply' | 'in_progress' | 'wait_author' | 'wait_sender' | 'done' | 'rejected';
 /** What the owner picked, and on which version: a choice made on one state of the message says nothing about the next. */
@@ -41,7 +44,7 @@ function actionsFor(m: MessageDetail): { value: Action | ''; label: string }[] {
     ];
   }
   return [
-    { value: 'reply', label: 'Keep the status' },
+    { value: 'reply', label: m.status === 'approved' ? 'Reply and withdraw the approval' : 'Keep the status' },
     ...(m.status !== 'in_progress' ? [{ value: 'in_progress' as const, label: 'In progress' }] : []),
     ...(m.waiting_on !== 'author' ? [{ value: 'wait_author' as const, label: 'Waiting for you' }] : []),
     ...(m.waiting_on !== 'sender' && !noSenderProject ? [{ value: 'wait_sender' as const, label: 'Waiting for the sender' }] : []),
@@ -53,6 +56,7 @@ function actionsFor(m: MessageDetail): { value: Action | ''; label: string }[] {
 function eventText(e: MessageEvent): string {
   if (e.version === 1) return 'sent the message';
   if (!e.to_status) return 'replied';
+  if (e.to_status === 'approved') return `approved the request (version ${e.version - 1}) with passkey ${e.passkey}`;
   const target = e.to_status === 'waiting' && e.waiting_on ? `waiting for ${MESSAGE_WAITING_LABEL[e.waiting_on]}` : MESSAGE_STATUS_LABEL[e.to_status].toLowerCase();
   return `changed the status to ${target}`;
 }
@@ -63,10 +67,11 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
   const { confirm } = useConfirm();
   const [reply, setReply] = useState('');
   const [choice, setChoice] = useState<Choice | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'save' | 'approve' | null>(null);
   const text = reply.trim();
-  // While the owner is writing or has chosen, the message does not change under them when the window regains focus.
-  const loaded = useQuery((s) => api.message(id, s), [id], { topics: ['messages'], refetchOnFocus: !text && !choice });
+  // While the owner is writing, has chosen or is confirming with a passkey (its window takes the focus and returns it),
+  // the message does not change under them when the window regains focus.
+  const loaded = useQuery((s) => api.message(id, s), [id], { topics: ['messages'], refetchOnFocus: !text && !choice && !busy });
   const m = loaded.data;
   const error = loaded.error;
   const gone = error instanceof ApiError && error.status === 404;
@@ -93,23 +98,37 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
   const action: Action | '' = chosen ?? (closed ? '' : 'reply');
   const canSend = action === 'reply' || action === 'rejected' ? !!text : action !== '';
 
-  const send = async () => {
-    if (action === '') return;
-    setBusy(true);
+  /** The version on screen and the typed text: what a change applies to and, for an approval, what the passkey signs. */
+  const seen = { expected_version: m.version, ...(text && { reply: text }) };
+
+  const submit = async (kind: 'save' | 'approve', change: () => Promise<unknown>) => {
+    setBusy(kind);
     try {
-      await api.updateMessage(m.id, { expected_version: m.version, ...(text && { reply: text }), ...PATCH[action] });
+      await change();
       guard.current = false;
       setReply('');
       setChoice(null);
       invalidate('messages');
     } catch (e) {
+      if (kind === 'approve' && isPasskeyCancelled(e)) return notify('Nothing was approved.');
       const changed = e instanceof ApiError && e.status === 409;
       notify(changed ? 'The message changed meanwhile. Look at it again; your text is kept.' : (e as Error).message, { tone: 'danger' });
       if (changed) loaded.reload();
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
+
+  const send = async () => {
+    if (action !== '') await submit('save', () => api.updateMessage(m.id, { ...seen, ...PATCH[action] }));
+  };
+
+  // Safari opens the passkey window only as a result of the click: nothing but the options request may come before it.
+  const approve = () =>
+    submit('approve', async () => {
+      const { options } = await api.approvalOptions(m.id, seen);
+      await api.approveMessage(m.id, { ...seen, response: await signWithPasskey(options) });
+    });
 
   const remove = async () => {
     const ok = await confirm({ title: 'Delete this message?', message: 'The message and its history are removed for good.', confirmLabel: 'Delete', danger: true });
@@ -134,7 +153,7 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
 
       <div className="t-stack">
         {error && <Alert tone="danger">Could not refresh this message, so it may be out of date: {error.message}</Alert>}
-        <PageHeader title={m.title} chip={<Badge tone={MESSAGE_TONE[m.status]}>{statusText(m)}</Badge>} />
+        <PageHeader title={<span><HiddenText text={m.title} /></span>} chip={<Badge tone={MESSAGE_TONE[m.status]}>{statusText(m)}</Badge>} />
         <div className="report-card__meta">
           <span className="t-subtle">{isDeclared(m) ? 'From (declared)' : 'From'}</span>
           <Badge tone="outline" title={senderTitle(m)}>{senderText(m)}</Badge>
@@ -144,6 +163,8 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
           <Badge>{m.type === 'request' ? 'Request' : 'Report'}</Badge>
           {m.related_to && <a href={href.message(m.related_to)}>Related message</a>}
         </div>
+
+        {m.approval && <ApprovalBanner approval={m.approval} status={m.status} />}
 
         <div className="t-card message-body"><MessageText text={m.body} /></div>
 
@@ -169,16 +190,23 @@ export function MessagePage({ id, from, projects }: { id: string; from?: string;
           {closed && <Alert>This message is closed. Reopen it to continue.</Alert>}
           {isExternal(m) && !closed && <Alert>The sender has no Inbox. Your reply stays here; a chat can read it with get_message if it kept the reference.</Alert>}
           <Field label="Reply">
-            {(fid) => <Textarea id={fid} rows={4} value={reply} disabled={busy} onChange={(e) => setReply(e.target.value)} />}
+            {(fid) => <Textarea id={fid} rows={4} value={reply} disabled={!!busy} onChange={(e) => setReply(e.target.value)} />}
           </Field>
+          {isApprovable(m) && <HiddenCharactersWarning m={m} />}
           <div className="message-reply__actions">
             <Select
               aria-label="Status"
               value={action}
+              disabled={!!busy}
               onChange={(v) => setChoice(v === '' || v === 'reply' ? null : { action: v, version: m.version })}
               options={actionsFor(m)}
             />
-            <Button variant="primary" icon="check" loading={busy} disabled={!canSend} onClick={() => void send()}>Save</Button>
+            <Button variant="primary" icon="check" loading={busy === 'save'} disabled={!canSend || !!busy} onClick={() => void send()}>Save</Button>
+            {isApprovable(m) && (
+              <Button variant="accent" loading={busy === 'approve'} disabled={action !== 'reply' || !!busy} onClick={() => void approve()}>
+                Approve with passkey
+              </Button>
+            )}
           </div>
         </section>
       </div>

@@ -37,7 +37,7 @@ export function SecurityPage() {
   if (overview.error) return <main className="content"><Alert tone="danger">{overview.error.message}</Alert></main>;
   if (!data) return <main className="content"><Skeleton height={320} /></main>;
 
-  // Adding a passkey needs a passkey sign-in, and GET /passkey/add leads through it.
+  // Adding a passkey needs a signature by an existing one, however fresh the session is; the page /passkey/add asks for it.
   const addPasskey = () => window.location.assign('/passkey/add');
   const deletePasskey = async (id: string, name: string) => {
     if (!data.fresh) return confirmWithPasskey();

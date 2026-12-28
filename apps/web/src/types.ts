@@ -274,11 +274,11 @@ export type ActivityDay = { date: string; items: ActivityItem[] };
 export type ActivityPage = { days: ActivityDay[]; next_before: string | null };
 
 export type MessageType = 'request' | 'report';
-export type MessageStatus = 'new' | 'in_progress' | 'waiting' | 'done' | 'rejected';
+export type MessageStatus = 'new' | 'in_progress' | 'waiting' | 'approved' | 'done' | 'rejected';
 export type MessageWaitingOn = 'author' | 'sender';
 export type MessageStatusFilter = MessageStatus | 'open' | 'archive' | 'all';
 export const MESSAGE_STATUS_LABEL: Record<MessageStatus, string> = {
-  new: 'New', in_progress: 'In progress', waiting: 'Waiting', done: 'Done', rejected: 'Rejected',
+  new: 'New', in_progress: 'In progress', waiting: 'Waiting', approved: 'Approved', done: 'Done', rejected: 'Rejected',
 };
 export const MESSAGE_WAITING_LABEL: Record<MessageWaitingOn, string> = { author: 'you', sender: 'the sender' };
 export type MessageSummary = {
@@ -288,8 +288,14 @@ export type MessageSummary = {
 export type MessageEvent = {
   at: string; actor: string; model: string | null; source: Source; version: number; from_status: MessageStatus | null; to_status: MessageStatus | null;
   waiting_on: MessageWaitingOn | null; reply: string | null;
+  /** The name of the passkey that approved; null for any other event. */
+  passkey: string | null;
 };
-export type MessageDetail = MessageSummary & { body: string; source: Source; created_by: string; closed_at: string | null; events: MessageEvent[] };
+/** The approval in force: the owner agreed to the message as it was at `version`, with the note. */
+export type MessageApproval = { version: number; at: string; by: 'author'; passkey: string; note: string | null };
+export type MessageDetail = MessageSummary & {
+  body: string; source: Source; created_by: string; closed_at: string | null; approval: MessageApproval | null; events: MessageEvent[];
+};
 export type MessageCounts = { open: number; waiting_author: number };
 export type MessageGroup = { to: string; count: number; waiting_author: number; latest: MessageSummary };
 export type MessageToken = { id: string; project: string; name: string; created_at: string; last_used_at: string | null; revoked_at: string | null };

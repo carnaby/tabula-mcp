@@ -148,6 +148,9 @@ export class MediaStore {
       },
     });
     try {
+      // A client that left while the request was being checked: 'aborted' and 'error' have already fired and never come
+      // again. Nothing is awaited between this check and the listeners below.
+      if (body.destroyed) throw badRequest('the upload was interrupted');
       await new Promise<void>((done, fail) => {
         const out = createWriteStream(tmpPath);
         let failed = false;

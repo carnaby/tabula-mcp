@@ -149,6 +149,7 @@ describe('a private note over /notes-api', () => {
     }
     const a = await create();
     bad.push(['DELETE without base_rev', await call('DELETE', `/${a.id}`)]);
+    bad.push(['DELETE with an empty one', await remove(a.id, '')]);
     bad.push(['DELETE with two', await call('DELETE', `/${a.id}?base_rev=${a.rev}&base_rev=${a.rev}`)]);
     for (const [what, res] of bad) {
       expect(res.statusCode, what).toBe(400);
@@ -172,6 +173,51 @@ describe('a private note over /notes-api', () => {
     const over = await put(randomUUID(), { body: text + String.fromCharCode(1), extra: '' });
     expect(over.statusCode).toBe(413);
     expect(over.json()).toEqual({ error: 'too_large', message: expect.any(String) });
+  });
+});
+
+describe('no answer about notes', () => {
+  it('may be kept by a cache, whatever it is', async () => {
+    const a = await create();
+    const url = `${NOTES}/${a.id}`;
+    const answers = {
+      200: await call('GET', ''), 400: await call('PUT', `/${a.id}`, {}), 401: await app.inject({ method: 'GET', url }), 404: await call('GET', '/x/y'),
+      409: await remove(a.id, 'stale'), 415: await app.inject({ method: 'PUT', url, headers: { ...bearer(token), 'content-type': 'text/plain' }, payload: 'x' }),
+    };
+    for (const [status, res] of Object.entries(answers)) {
+      expect(res.statusCode).toBe(Number(status));
+      expect(res.headers['cache-control'], status).toBe('no-store');
+    }
+    // The 404 handler, and an answer without a body.
+    for (const method of ['POST', 'HEAD'] as const) {
+      const res = await app.inject({ method, url: '/notes-api/v1/nope', headers: bearer(token) });
+      expect([res.statusCode, res.headers['cache-control']], method).toEqual([404, 'no-store']);
+    }
+  });
+});
+
+describe('a refusal of the web framework itself', () => {
+  it('holds nothing of the note it was asked for', async () => {
+    const a = await create({ name: 'NAME-TEXT', body: 'BODY-TEXT', extra: 'EXTRA-TEXT' });
+    const long = a.id.padEnd(101, 'x');
+    const url = (id: string) => `${NOTES}/${id}`;
+    const huge = await put(a.id, { body: 'x'.repeat(8 * LIMIT), base_rev: a.rev });
+    expect(huge.json()).toEqual({ error: 'bad_request', message: expect.any(String) });
+    const refused = [
+      [414, await app.inject({ method: 'PUT', url: url(long), payload: fields() })],
+      [414, await put(long)],
+      [414, await app.inject({ method: 'DELETE', url: `${url(long)}?base_rev=${a.rev}` })],
+      [414, await remove(long, a.rev)],
+      // Answered before the token is looked for.
+      [400, await app.inject({ method: 'GET', url: `${url(a.id)}%zz` })],
+      [413, huge],
+    ] as const;
+    for (const [status, res] of refused) {
+      expect(res.statusCode).toBe(status);
+      for (const secret of ['NAME-TEXT', 'BODY-TEXT', 'EXTRA-TEXT', a.rev]) expect(res.body, String(status)).not.toContain(secret);
+    }
+    expect((await app.inject({ method: 'PUT', url: url(a.id.padEnd(100, 'x')) })).statusCode).toBe(401);
+    expect((await call('GET', `/${a.id}`)).json()).toMatchObject({ body: 'BODY-TEXT', rev: a.rev });
   });
 });
 
@@ -314,7 +360,14 @@ describe('the log', () => {
 
   it('masks request targets only a raw client sends: an absolute URL and dot segments', async () => {
     const id = randomUUID();
-    for (const path of [`http://tabula.example.com/notes-api/v1/notes/${id}`, `/x/../notes-api/v1/notes/${id}`, `/x/%2e%2e/api/private-notes/${id}`]) {
+    for (const path of [
+      `http://tabula.example.com/notes-api/v1/notes/${id}`, `/x/../notes-api/v1/notes/${id}`, `/x/%2e%2e/api/private-notes/${id}`,
+      `/api/./private-notes/${id}`, `/api/x/../private-notes/${id}`, `/api/%2e/private-notes/${id}`, `/../x/../api/./private-notes/${id}`,
+      // Hidden as they are written too, not only where the dots lead.
+      `/notes-api/../v1/notes/${id}`,
+      // No path before the query, and the prefix after it.
+      `http://h?x/notes-api/v1/notes/${id}`,
+    ]) {
       const log = await withLog(async (logged) => {
         await logged.listen({ port: 0, host: '127.0.0.1' });
         const { port } = logged.server.address() as AddressInfo;

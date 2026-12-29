@@ -70,6 +70,20 @@ describe('private notes in the web UI', () => {
     expect(await db.select().from(oauthConnections)).toEqual([]);
   });
 
+  it('are kept by no cache, whatever the answer is', async () => {
+    const id = randomUUID();
+    await put(id);
+    const answers = {
+      200: await web('GET', ''), 400: await web('PUT', `/${id}`, {}), 401: await app.inject({ method: 'GET', url: `${NOTES}/${id}` }),
+      403: await app.inject({ method: 'DELETE', url: `${NOTES}/${id}?base_rev=x`, headers: { cookie } }),
+      404: await web('GET', `/${randomUUID()}`), 409: await web('DELETE', `/${id}?base_rev=stale`),
+    };
+    for (const [status, res] of Object.entries(answers)) {
+      expect(res.statusCode).toBe(Number(status));
+      expect(res.headers['cache-control'], status).toBe('no-store');
+    }
+  });
+
   it('takes only an exact search of at most 200 characters', async () => {
     expect((await web('POST', '/search', { q: 'a'.repeat(200) })).statusCode).toBe(200);
     for (const payload of [{ q: 'a'.repeat(201) }, {}, { q: 1 }, { q: 'a', limit: 1 }, []]) {

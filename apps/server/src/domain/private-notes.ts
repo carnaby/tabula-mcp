@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { type NoteFields, noteTitle } from '@tabula/shared/notes';
 import { and, asc, desc, eq, isNull, notInArray, type SQL, sql, type SQLWrapper } from 'drizzle-orm';
-import { isUuid } from '../auth/oauth/store.js';
 import type { Db } from '../db/client.js';
 import { privateNoteRevisions, privateNotes } from '../db/schema.js';
 import { badRequest, gone, notFound, tooLarge } from './errors.js';
-import { charCount, rejectNul } from './validation.js';
+import { charCount, isUuid, rejectNul } from './validation.js';
 
 /** textBytes: body and extra together, in UTF-8. */
 export const NOTE_LIMITS = { textBytes: 1_048_576, nameChars: 200, createdChars: 64 } as const;
@@ -206,31 +205,37 @@ export async function deleteNote(db: Db, id: string, baseRev: string): Promise<N
   });
 }
 
-async function requireLive(db: Db, id: string): Promise<void> {
-  if (!isUuid(id)) throw noteNotFound();
-  const [row] = await db.select({ deletedAt: privateNotes.deletedAt }).from(privateNotes).where(eq(privateNotes.id, id));
-  if (!row) throw noteNotFound();
-  if (row.deletedAt !== null) throw noteGone();
-}
-
 const revisionMeta = { version: privateNoteRevisions.version, changed_at: privateNoteRevisions.changedAt };
 
+/**
+ * The revisions of a live note are read in one statement with its state: between two statements a delete could take them
+ * away, and a deleted note would look like one that has none. A note without a matching revision is one row of nulls.
+ */
+function requireLive<R>(rows: { deletedAt: Date | null; revision: R | null }[]): R[] {
+  if (!rows[0]) throw noteNotFound();
+  if (rows[0].deletedAt !== null) throw noteGone();
+  return rows.flatMap((row) => row.revision ?? []);
+}
+
 export async function listNoteRevisions(db: Db, id: string): Promise<NoteRevisionMeta[]> {
-  await requireLive(db, id);
-  return db
-    .select(revisionMeta)
-    .from(privateNoteRevisions)
-    .where(eq(privateNoteRevisions.noteId, id))
-    .orderBy(desc(privateNoteRevisions.version));
+  if (!isUuid(id)) throw noteNotFound();
+  return requireLive(await db
+    .select({ deletedAt: privateNotes.deletedAt, revision: revisionMeta })
+    .from(privateNotes)
+    .leftJoin(privateNoteRevisions, eq(privateNoteRevisions.noteId, privateNotes.id))
+    .where(eq(privateNotes.id, id))
+    .orderBy(desc(privateNoteRevisions.version)));
 }
 
 export async function getNoteRevision(db: Db, id: string, version: number): Promise<NoteRevision> {
-  await requireLive(db, id);
-  if (!Number.isInteger(version) || version < 1 || version > MAX_VERSION) throw versionNotFound();
-  const [row] = await db
-    .select({ ...revisionMeta, body: privateNoteRevisions.body, extra: privateNoteRevisions.extra })
-    .from(privateNoteRevisions)
-    .where(and(eq(privateNoteRevisions.noteId, id), eq(privateNoteRevisions.version, version)));
-  if (!row) throw versionNotFound();
-  return row;
+  if (!isUuid(id)) throw noteNotFound();
+  // No note has a version 0: a number the column could not hold is looked up as that one, so that a deleted note is still 410.
+  const wanted = Number.isInteger(version) && version >= 1 && version <= MAX_VERSION ? version : 0;
+  const [revision] = requireLive(await db
+    .select({ deletedAt: privateNotes.deletedAt, revision: { ...revisionMeta, body: privateNoteRevisions.body, extra: privateNoteRevisions.extra } })
+    .from(privateNotes)
+    .leftJoin(privateNoteRevisions, and(eq(privateNoteRevisions.noteId, privateNotes.id), eq(privateNoteRevisions.version, wanted)))
+    .where(eq(privateNotes.id, id)));
+  if (!revision) throw versionNotFound();
+  return revision;
 }

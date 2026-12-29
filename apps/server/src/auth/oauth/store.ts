@@ -2,7 +2,7 @@ import { and, count, desc, eq, gt, inArray, isNull, lte, notExists, or, sql } fr
 import type { Db } from '../../db/client.js';
 import { oauthAccessTokens, oauthClients, oauthCodes, oauthConnections, oauthPending, oauthRefreshTokens } from '../../db/schema.js';
 import { badRequest, conflict, isUniqueViolation, notFound } from '../../domain/errors.js';
-import { MAX_LABEL_LENGTH } from '../../domain/validation.js';
+import { isUuid, MAX_LABEL_LENGTH } from '../../domain/validation.js';
 import { connectionNameProblem } from '../names.js';
 import { hashSecret, newSecret } from '../secrets.js';
 import type { ResourceKind } from '../settings.js';
@@ -31,11 +31,8 @@ export const MAX_UNAPPROVED_CLIENTS = 1000;
 /** last_used_at of a connection moves at most once a minute. */
 const TOUCH_INTERVAL_MS = 60_000;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Ids from outside are checked before they reach a uuid column: Postgres answers a malformed one with an error, not a miss. */
-export const isUuid = (s: string): boolean => UUID.test(s);
-
 export { isUniqueViolation } from '../../domain/errors.js';
+export { isUuid } from '../../domain/validation.js';
 
 // ── clients ──────────────────────────────────────────────────────────────
 

@@ -317,28 +317,30 @@ describe('two writers at once', () => {
     WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"private_note%'`))[0]!.n;
 
   /**
-   * The writers start while another connection holds a lock, each only once the one before it waits on a lock, so that
-   * they get through in this order. The lock is released when all of them wait.
+   * The calls start while another connection holds a lock, each only once the one before it waits on a lock. The lock is
+   * released when all of them wait, after what its holder does `last`. Waiting for a locked row they get through in this
+   * order; a lock of the whole table lets them all go on at once, so the two races to create a note may end either way.
    */
-  async function settling(
-    lock: (c: postgres.Sql) => Promise<unknown>, writers: (() => Promise<NoteWrite>)[],
-  ): Promise<PromiseSettledResult<NoteWrite>[]> {
+  async function settling<T>(
+    lock: (c: postgres.Sql) => Promise<unknown>, calls: (() => Promise<T>)[], last: (c: postgres.Sql) => Promise<unknown> = async () => {},
+  ): Promise<PromiseSettledResult<T>[]> {
     const locker = postgres(inject('databaseUrl'), { max: 1, onnotice: () => {} });
     try {
       await locker`BEGIN`;
       await lock(locker);
-      const results: Promise<NoteWrite>[] = [];
-      for (const start of writers) {
+      const results: Promise<T>[] = [];
+      for (const start of calls) {
         const result = start();
         // Without this a failure below would leave an unhandled rejection behind.
         result.catch(() => {});
         results.push(result);
         const deadline = Date.now() + 5000;
         while ((await waiting()) < results.length) {
-          if (Date.now() > deadline) throw new Error('the writers never queued on the lock');
+          if (Date.now() > deadline) throw new Error('the calls never queued on the lock');
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
       }
+      await last(locker);
       await locker`COMMIT`;
       return await Promise.allSettled(results);
     } finally {
@@ -346,7 +348,7 @@ describe('two writers at once', () => {
     }
   }
   /** The same for writers none of which may be refused with an error. */
-  const racing = async (...args: Parameters<typeof settling>): Promise<NoteWrite[]> =>
+  const racing = async (...args: Parameters<typeof settling<NoteWrite>>): Promise<NoteWrite[]> =>
     (await settling(...args)).map((r) => {
       if (r.status === 'rejected') throw r.reason;
       return r.value;
@@ -413,12 +415,26 @@ describe('two writers at once', () => {
   it('does not bring back a note deleted just before the update', async () => {
     const { id, state } = await create();
     const later = await write(id, note({ body: 'two' }), state);
-    const [del, update] = await settling(holdRow(id), [
+    const [del, update] = await settling<NoteWrite>(holdRow(id), [
       () => deleteNote(db, id, later.rev), () => putNote(db, id, note({ body: 'three' }), later.rev),
     ]);
     expect(del).toEqual({ status: 'fulfilled', value: { ok: true, state: { version: 3, rev: expect.any(String) } } });
     expect(update).toMatchObject({ status: 'rejected', reason: { code: 'gone' } });
     expect(await rows()).toEqual([expect.objectContaining({ id, name: null, body: null, version: 3, deleted_at: expect.anything() })]);
     expect(await revisionRows()).toEqual([]);
+  });
+
+  it('answers 410 for the earlier versions of a note deleted while they are read', async () => {
+    const { id, state } = await create();
+    await write(id, note({ body: 'two' }), state);
+    const results = await settling<unknown>(
+      async (c) => c`LOCK TABLE private_note_revisions IN ACCESS EXCLUSIVE MODE`,
+      [() => listNoteRevisions(db, id), () => getNoteRevision(db, id, 1)],
+      async (c) => {
+        await c`DELETE FROM private_note_revisions WHERE note_id = ${id}`;
+        await c`UPDATE private_notes SET name = NULL, body = NULL, extra = NULL, changed_at = NULL, version = 3, deleted_at = now() WHERE id = ${id}`;
+      },
+    );
+    for (const result of results) expect(result).toMatchObject({ status: 'rejected', reason: { code: 'gone' } });
   });
 });

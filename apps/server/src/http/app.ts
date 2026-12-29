@@ -20,21 +20,36 @@ import { mediaSigningKey } from '../media/key.js';
 import { MediaStore } from '../media/store.js';
 import { registerMediaRoute } from './reports-api.js';
 
-const PRIVATE_NOTES = /\/(notes-api|api\/+private-notes)/i;
+const NOTE_PATHS = /\/(notes-api|api\/+private-notes)/i;
 /** A path still encoded after this many rounds of decoding is nobody's honest request. */
 const DECODE_ROUNDS = 3;
+
+/** The path with its "." and ".." segments resolved; ".." at the root stays there. */
+function resolveDots(path: string): string {
+  const out: string[] = [];
+  for (const segment of path.split('/')) {
+    if (segment === '..') out.splice(Math.max(1, out.length - 1));
+    else if (segment !== '.') out.push(segment);
+  }
+  return out.join('/');
+}
 
 /**
  * Hides everything after /notes-api and /api/private-notes: agents may read logs, and an id or a search word there
  * belongs to a private note. The router decodes a path before matching it, so the prefix is looked for in the decoded
- * path too, anywhere in it (an absolute-form target, dot segments); a path encoded so many times over that the prefix
- * cannot be ruled out is hidden whole. A query of any other path may name the prefix, as an OAuth resource does.
+ * path too, anywhere in it (an absolute-form target), as it is written and with its dot segments resolved; a path
+ * encoded so many times over that the prefix cannot be ruled out is hidden whole, and so is an absolute-form target
+ * whose query comes before any path. A query of any other path may name the prefix, as an OAuth resource does.
  */
-function maskPrivateNotes(url: string): string {
-  let path = url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, '').split(/[?#]/, 1)[0]!;
+function maskNotePaths(url: string): string {
+  const target = url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, '');
+  if (target !== url && /^[?#]/.test(target)) return '/***';
+  let path = target.split(/[?#]/, 1)[0]!;
   for (let round = 0; ; round++) {
-    const found = PRIVATE_NOTES.exec(path);
-    if (found) return `${path.slice(0, found.index)}${/^\/n/i.test(found[0]) ? '/notes-api' : '/api/private-notes'}/***`;
+    for (const written of [path, resolveDots(path)]) {
+      const found = NOTE_PATHS.exec(written);
+      if (found) return `${written.slice(0, found.index)}${/^\/n/i.test(found[0]) ? '/notes-api' : '/api/private-notes'}/***`;
+    }
     // ASCII only, which both prefixes are: unlike decodeURIComponent it never fails on the rest of the path.
     const decoded = path.replace(/%[0-7][0-9a-f]/gi, (code) => String.fromCharCode(parseInt(code.slice(1), 16)));
     if (decoded === path) return url;
@@ -49,7 +64,7 @@ function maskPrivateNotes(url: string): string {
 // registration link anywhere in the URL and in any case, so a mistyped variant (/PASSKEY/register/…, //passkey/…, an
 // absolute-form target) that ends in the not-found log is masked too.
 const maskUrl = (url: string) =>
-  maskPrivateNotes(url)
+  maskNotePaths(url)
     .replace(/^\/+mcp\/[^/?#]+/i, '/mcp/***')
     .replace(/\/+passkey\/register\/[^/?#]+/gi, '/passkey/register/***')
     .replace(/([?&]sig=)[^&#]*/g, '$1***')

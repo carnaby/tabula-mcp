@@ -9,6 +9,10 @@ export type MemoryKind = (typeof MEMORY_KINDS)[number];
 
 export const charCount = (s: string): number => [...s].length;
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Ids from outside are checked before they reach a uuid column: Postgres answers a malformed one with an error, not a miss. */
+export const isUuid = (s: string): boolean => UUID.test(s);
+
 /** Postgres text columns reject NUL; better a 400 than a 500 from the DB. */
 export function rejectNul(value: string, field: string): void {
   if (value.includes('\u0000')) throw badRequest(`${field} must not contain NUL characters`);

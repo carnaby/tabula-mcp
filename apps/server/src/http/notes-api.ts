@@ -3,7 +3,7 @@ import { type AuthContext, notesAuth } from '../auth/authenticate.js';
 import type { Db } from '../db/client.js';
 import { notFound } from '../domain/errors.js';
 import { listNoteHeads } from '../domain/private-notes.js';
-import { noteItemRoutes } from './note-routes.js';
+import { noStore, noteItemRoutes } from './note-routes.js';
 
 const NO_ENDPOINT = 'no such endpoint in the notes API';
 
@@ -13,6 +13,7 @@ const NO_ENDPOINT = 'no such endpoint in the notes API';
  * the 404 handler covers the whole /notes-api prefix and, like every route here, runs after the authentication hook.
  */
 export const notesApiRoutes: FastifyPluginAsync<{ db: Db; authCtx: AuthContext }> = async (app, { db, authCtx }) => {
+  app.addHook('onSend', noStore);
   // onRequest, before the body is read: only a valid token gets that far.
   app.addHook('onRequest', notesAuth(authCtx));
   // Bodies are JSON only: Fastify's default text/plain parser would hand the handler a string (400) instead of a 415.

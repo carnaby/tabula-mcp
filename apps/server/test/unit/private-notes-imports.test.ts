@@ -72,7 +72,8 @@ describe('the code of the private notes', () => {
   });
 
   it('is the only one that names the tables', () => {
-    const names = /privateNote|private_note/;
+    // In any case: SQL reads PRIVATE_NOTES as the same table.
+    const names = /privateNote|private_note/i;
     const allowed = ['db/schema.ts', DOMAIN, ...ROUTES];
     expect([...files].filter(([file, text]) => names.test(text) && !allowed.includes(file)).map(([file]) => file)).toEqual([]);
 

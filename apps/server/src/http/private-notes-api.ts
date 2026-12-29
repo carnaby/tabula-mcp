@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { requirePerson } from '../auth/authenticate.js';
 import type { Db } from '../db/client.js';
 import { getNoteRevision, listNoteRevisions, listNotes } from '../domain/private-notes.js';
-import { noteItemRoutes } from './note-routes.js';
+import { noStore, noteItemRoutes } from './note-routes.js';
 import { parse } from './parse.js';
 
 const idParams = z.object({ id: z.string() });
@@ -16,6 +16,7 @@ const revisionParams = z.object({ id: z.string(), version: z.string() });
  * /api belong to agents. Registered inside /api, after its authentication.
  */
 export const ownerNoteRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db }) => {
+  app.addHook('onSend', noStore);
   // For the whole plugin, so that it runs before any check of an id or a field and before any query: an app's token
   // gets the same answer whether a note exists or not.
   app.addHook('preHandler', requirePerson);

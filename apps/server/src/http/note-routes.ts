@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync, FastifyReply } from 'fastify';
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { badRequest } from '../domain/errors.js';
@@ -23,11 +23,16 @@ const noteBody = z.strictObject({
   /** The rev the change was made from; null for a new note. */
   base_rev: z.string().nullable(),
 });
-const deleteQuery = z.object({ base_rev: z.string() });
+const deleteQuery = z.object({ base_rev: z.string().min(1) });
 
 /** The new state, or 409 with the current one, from which the client can decide what to do. */
 const answer = (reply: FastifyReply, w: NoteWrite) =>
   w.ok ? w.state : reply.code(409).send({ error: 'conflict', message: 'the note changed on the server since your base version', ...w.state });
+
+/** An onSend hook for every answer about notes, refusals too: neither a browser nor a proxy may keep a copy. */
+export async function noStore(_req: FastifyRequest, reply: FastifyReply) {
+  reply.header('cache-control', 'no-store');
+}
 
 /**
  * One private note: read, write, delete. Whoever registers these routes authenticates the request; they do not know

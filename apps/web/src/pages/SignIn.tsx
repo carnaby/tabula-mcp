@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from 'react';
 import { fetchMe, forgetLegacyToken } from '../api';
+import { signInReturn } from '../router';
 import { Alert, Button, ButtonLink, LogoMark, Spinner } from '../ui';
 
 type State = 'checking' | 'in' | 'out' | 'offline';
@@ -30,7 +31,7 @@ export function SignInGate({ children }: { children: ReactNode }) {
 
 function SignInCard({ offline, onRetry }: { offline: boolean; onRetry: () => void }) {
   // Back to the same screen after the passkey: /signin accepts only a local path.
-  const next = encodeURIComponent(`/${window.location.hash}`);
+  const next = encodeURIComponent(`/${signInReturn(window.location.hash)}`);
   return (
     <div className="gate__card t-card">
       <LogoMark size={44} />

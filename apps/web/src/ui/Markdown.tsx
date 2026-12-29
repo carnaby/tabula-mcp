@@ -103,7 +103,7 @@ const readMode = (): Mode => {
 };
 
 export function MarkdownEditor({
-  value, onChange, id, placeholder, onSubmit, aside, minRows = 16,
+  value, onChange, id, placeholder, onSubmit, aside, minRows = 16, readOnly, untrusted,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -113,6 +113,10 @@ export function MarkdownEditor({
   onSubmit?: () => void;
   aside?: React.ReactNode;
   minRows?: number;
+  /** The text can be read and copied but not changed, e.g. while it is being saved. */
+  readOnly?: boolean;
+  /** The preview renders as `Markdown untrusted`: nothing in the text makes the browser fetch anything. */
+  untrusted?: boolean;
 }) {
   const [mode, setModeState] = useState<Mode>(readMode);
   const setMode = (m: Mode) => {
@@ -143,6 +147,7 @@ export function MarkdownEditor({
             mono
             rows={minRows}
             value={value}
+            readOnly={readOnly}
             placeholder={placeholder ?? 'Markdown: # heading, - list, **bold**, `code`, [link](https://…)'}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={(e) => {
@@ -155,7 +160,7 @@ export function MarkdownEditor({
         )}
         {mode !== 'write' && (
           <div className="t-md-editor__preview">
-            {value.trim() ? <Markdown source={value} /> : <p className="t-subtle">Nothing to preview yet.</p>}
+            {value.trim() ? <Markdown source={value} untrusted={untrusted} /> : <p className="t-subtle">Nothing to preview yet.</p>}
           </div>
         )}
       </div>

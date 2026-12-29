@@ -6,6 +6,8 @@ export type Route =
   | { name: 'home' }
   | { name: 'thoughts' }
   | { name: 'thought'; id: string | 'new'; from?: string }
+  | { name: 'privateNotes' }
+  | { name: 'privateNote'; id: string | 'new' }
   | { name: 'global'; tab: GlobalTab; memory?: string }
   | { name: 'search'; q: string }
   | { name: 'reports' }
@@ -32,6 +34,8 @@ export const href = {
   home: () => '#/',
   thoughts: () => '#/thoughts',
   thought: (id: string, from?: string) => `#/thoughts/${id}${query({ from })}`,
+  privateNotes: () => '#/private-notes',
+  privateNote: (id: string) => `#/private-notes/${id}`,
   global: (tab: GlobalTab = 'rules') => `#/global${tab === 'rules' ? '' : `/${tab}`}`,
   reports: () => '#/reports',
   report: (id: string, project?: string, from?: string) => `#/reports/${id}${query({ project, from })}`,
@@ -66,6 +70,7 @@ export function parse(hash: string): Route {
   if (a === 'thoughts') return b ? { name: 'thought', id: b, from } : { name: 'thoughts' };
   // Notes became Thoughts (same ids), so old links to notes open the thought.
   if (a === 'notes') return b ? { name: 'thought', id: b, from } : { name: 'thoughts' };
+  if (a === 'private-notes') return b ? { name: 'privateNote', id: b } : { name: 'privateNotes' };
   if (a === 'global') return { name: 'global', tab: b === 'recall' ? 'recall' : 'rules', memory: params.get('memory') ?? undefined };
   if (a === 'search') return { name: 'search', q: params.get('q') ?? '' };
   if (a === 'reports') {
@@ -88,6 +93,19 @@ export function parse(hash: string): Route {
     if (c === 'state' || c === 'reports' || c === 'agents' || c === 'setup') return { name: 'project', project: b, tab: c };
   }
   return { name: 'notFound' };
+}
+
+/**
+ * The address to come back to after signing in. It travels in a URL query, which servers and proxies log, so an open
+ * private note leaves its id out: signing in then leads to the list of private notes.
+ */
+export function signInReturn(hash: string): string {
+  const [path = ''] = hash.replace(/^#/, '').split('?');
+  let [section = ''] = path.split('/').filter(Boolean);
+  try {
+    section = decodeURIComponent(section);
+  } catch { /* not an address of this app */ }
+  return section === 'private-notes' ? href.privateNotes() : hash;
 }
 
 /**
@@ -120,6 +138,7 @@ function backLabel(route: Route, name: (slug: string) => string): string | null 
   switch (route.name) {
     case 'home': return 'Back to Home';
     case 'thoughts': return 'Back to Thoughts';
+    case 'privateNotes': return 'Back to Private notes';
     case 'reports': return 'Back to Reports';
     case 'inbox': return 'Back to Inbox';
     case 'global': return 'Back to Global';
@@ -142,7 +161,7 @@ export function addNavigationGuard(g: Guard) {
     guards.delete(g);
   };
 }
-const blocked = () => [...guards].some((g) => g());
+export const hasUnsavedChanges = () => [...guards].some((g) => g());
 const LEAVE = 'You have unsaved changes. Leave without saving?';
 
 export function navigate(to: string) {
@@ -158,7 +177,7 @@ export function useRoute(): Route {
       const next = window.location.hash;
       if (next === last) return;
       // Hash routing can't cancel a navigation, so undo it if the user wants to stay.
-      if (blocked() && !window.confirm(LEAVE)) {
+      if (hasUnsavedChanges() && !window.confirm(LEAVE)) {
         history.replaceState(null, '', last || '#/');
         return;
       }
@@ -167,7 +186,7 @@ export function useRoute(): Route {
       window.scrollTo(0, 0);
     };
     const onUnload = (e: BeforeUnloadEvent) => {
-      if (blocked()) e.preventDefault();
+      if (hasUnsavedChanges()) e.preventDefault();
     };
     window.addEventListener('hashchange', onChange);
     window.addEventListener('beforeunload', onUnload);

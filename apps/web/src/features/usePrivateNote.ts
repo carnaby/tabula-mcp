@@ -1,0 +1,283 @@
+import { editNote, newNote, type NoteFields, normalizeNoteText } from '@tabula/shared/notes';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, ApiError } from '../api';
+import { invalidate, useUnsavedGuard } from '../hooks/data';
+import { href } from '../router';
+import type { PrivateNote } from '../types';
+import { useConfirm, useToast } from '../ui';
+
+/** Typed text with the version it was started from. Only that rev may be overwritten without asking. */
+type Draft = { text: string; base: string; rev: string | null };
+/** A new note on its way to the server. */
+type Attempt = { id: string; fields: NoteFields };
+type State = {
+  /** The last version this page knows; null for a new note. */
+  note: PrivateNote | null;
+  /** null while the note is only read. */
+  draft: Draft | null;
+  /** Kept from the first attempt on: when its answer is lost, a retry must name the same note, not make a second one. */
+  attempt: Attempt | null;
+  /** text: a save runs and the editor is read-only; other: a change that leaves the draft alone. */
+  busy: 'text' | 'other' | null;
+  /** The server has another version than the draft started from, or no note any more. */
+  warning: 'changed' | 'deleted' | null;
+  error: string;
+  /** Deleted elsewhere while nothing typed was at stake. */
+  gone: boolean;
+};
+
+const NOW_SHOWN = 'This note was changed elsewhere; its current version is shown now.';
+const NOTHING_DONE = 'This note was changed elsewhere, so nothing was done.';
+const DELETE_MESSAGE =
+  'Its text and all earlier versions are removed for good. Database backups keep a copy until they expire. A connected notes app removes the note when it next syncs.';
+
+const hasStatus = (e: unknown, ...statuses: number[]) => e instanceof ApiError && statuses.includes(e.status);
+/** 410 is a deleted note, 404 one the server does not know: to the person both mean that it is not there. */
+export const isGone = (e: unknown) => hasStatus(e, 404, 410);
+const reason = (e: unknown) => (hasStatus(e, 413) ? 'a note can have at most 1 MiB of text' : (e as Error).message);
+
+const startDraft = (note: PrivateNote | null): Draft => ({ text: note?.body ?? '', base: note?.body ?? '', rev: note?.rev ?? null });
+/** Compared as it would be saved, so opening a note with CRLF line endings is not a change. */
+const isDirty = (d: Draft | null) => !!d && normalizeNoteText(d.text) !== normalizeNoteText(d.base);
+
+const put = async (id: string, fields: NoteFields, baseRev: string | null): Promise<PrivateNote> => ({
+  ...fields, id, ...(await api.putPrivateNote(id, fields, baseRev)),
+});
+
+/**
+ * One open private note: what is known of it, the typed text and every way it reaches the server. A connected app may
+ * change or delete the note at any time, so each answer (saved, 409, 410, nothing at all) is settled here, and the
+ * draft ends only by a successful save or by the person's own choice.
+ */
+export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
+  const [state, setState] = useState<State>(() => ({
+    note: initial, draft: initial ? null : startDraft(null), attempt: null, busy: null, warning: null, error: '', gone: false,
+  }));
+  // Answers arrive long after the render that asked, so they read the current state from here.
+  const ref = useRef(state);
+  const update = useCallback((patch: Partial<State>) => {
+    ref.current = { ...ref.current, ...patch };
+    setState(ref.current);
+  }, []);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const { confirm } = useConfirm();
+  const notify = useToast();
+
+  const dirty = isDirty(state.draft);
+  const dirtyRef = useUnsavedGuard(dirty);
+  /** Goes to another address without the question about unsaved changes, unless the person has already left the page. */
+  const leaveTo = (address: string) => {
+    if (!mounted.current) return;
+    dirtyRef.current = false;
+    window.location.replace(address);
+  };
+
+  // ---------- What the server says ----------
+
+  /** A newer version: a page with nothing typed shows it; typed text stays, keeps its old rev and gets the warning. */
+  const adopt = useCallback((latest: PrivateNote) => {
+    const { draft } = ref.current;
+    if (draft && isDirty(draft) && normalizeNoteText(draft.text) !== normalizeNoteText(latest.body)) update({ note: latest, warning: 'changed' });
+    else update({ note: latest, draft: draft && startDraft(latest), warning: null });
+  }, [update]);
+
+  const deletedElsewhere = useCallback(() => update(isDirty(ref.current.draft) ? { warning: 'deleted' } : { gone: true, draft: null }), [update]);
+
+  /** Shows the current version after a 409; false when it could not be loaded. */
+  const reload = async (id: string): Promise<boolean> => {
+    try {
+      adopt(await api.privateNote(id));
+      return true;
+    } catch (e) {
+      if (isGone(e)) deletedElsewhere();
+      else notify(reason(e), { tone: 'danger' });
+      return false;
+    }
+  };
+
+  const checking = useRef(false);
+  /** Looks for a newer version. A failure stays silent: the next save will tell. */
+  const check = useCallback(async () => {
+    const { note, busy } = ref.current;
+    if (!note || busy || checking.current) return;
+    checking.current = true;
+    /** False when something was saved, or is being saved, since the question was sent: that answer decides. */
+    const stillAsked = () => !ref.current.busy && ref.current.note?.id === note.id;
+    try {
+      const latest = await api.privateNote(note.id);
+      if (!stillAsked() || latest.version <= ref.current.note!.version) return;
+      adopt(latest);
+      if (!ref.current.warning) notify(NOW_SHOWN, { tone: 'neutral' });
+    } catch (e) {
+      if (isGone(e) && stillAsked()) deletedElsewhere();
+    } finally {
+      checking.current = false;
+    }
+  }, [adopt, deletedElsewhere, notify]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') void check();
+    };
+    document.addEventListener('visibilitychange', onFocus);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onFocus);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [check]);
+
+  // ---------- The text ----------
+
+  /** Everything that ends a draft goes through here: success shows the note it returns, any failure gives the editor back. */
+  const finishDraft = async (work: (s: State & { draft: Draft }) => Promise<PrivateNote>, done: string, failed: string) => {
+    const s = ref.current;
+    const { draft } = s;
+    if (!draft || s.busy) return;
+    update({ busy: 'text', error: '' });
+    try {
+      const note = await work({ ...s, draft });
+      update({ note, draft: null, attempt: null, warning: null });
+      invalidate('privateNotes');
+      notify(done);
+      // A new note gets its own address.
+      if (note.id !== routeId) leaveTo(href.privateNote(note.id));
+    } catch (e) {
+      if (hasStatus(e, 409)) update({ warning: 'changed' });
+      else if (isGone(e)) update({ warning: 'deleted' });
+      else update({ error: `${failed}: ${reason(e)}` });
+    } finally {
+      update({ busy: null });
+    }
+  };
+  const saveDraft = (work: (s: State & { draft: Draft }) => Promise<PrivateNote>) => finishDraft(work, 'Saved', 'Not saved');
+
+  const create = (attempt: Attempt) => {
+    update({ attempt });
+    return put(attempt.id, attempt.fields, null);
+  };
+
+  const canSave = (s: State) => !s.busy && !s.warning && isDirty(s.draft) && (!!s.note || !!normalizeNoteText(s.draft!.text));
+
+  const save = async () => {
+    if (!canSave(ref.current)) return;
+    await saveDraft(({ note, draft, attempt }) => {
+      const body = normalizeNoteText(draft.text);
+      const now = new Date();
+      if (note) return put(note.id, editNote(note, { body }, now), draft.rev);
+      if (!attempt) return create({ id: crypto.randomUUID(), fields: newNote(body, now) });
+      // A retry: the same fields again, unless the text has changed since.
+      return create(body === attempt.fields.body ? attempt : { ...attempt, fields: editNote(attempt.fields, { body }, now) });
+    });
+  };
+
+  /** Only the text is mine: what the other side renamed, pinned or archived stays. Another 409 warns again. */
+  const keepMine = () =>
+    saveDraft(async ({ note, draft, attempt }) => {
+      const theirs = await api.privateNote(note?.id ?? attempt!.id);
+      return put(theirs.id, editNote(theirs, { body: normalizeNoteText(draft.text) }, new Date()), theirs.rev);
+    });
+
+  const loadTheirs = async () => {
+    const ok = await confirm({ title: 'Load their version?', message: 'Your unsaved text will be lost.', confirmLabel: 'Load', danger: true });
+    if (ok) await finishDraft(({ note, attempt }) => api.privateNote(note?.id ?? attempt!.id), 'Loaded their version', 'Not loaded');
+  };
+
+  /** A deleted id can never be used again, so the text continues as another note. */
+  const saveAsNew = () =>
+    saveDraft(({ note, draft, attempt }) => {
+      const { extra, pinned } = note ?? attempt!.fields;
+      update({ note: null, warning: null, draft: { ...draft, base: '', rev: null } });
+      return create({ id: crypto.randomUUID(), fields: { ...newNote(draft.text, new Date()), extra, pinned } });
+    });
+
+  const type = (text: string) => {
+    const { draft, busy } = ref.current;
+    // The editor is read-only during a save; this also stops input that was already on its way.
+    if (draft && busy !== 'text') update({ draft: { ...draft, text } });
+  };
+
+  const edit = () => update({ draft: startDraft(ref.current.note), error: '' });
+
+  const cancel = async () => {
+    if (
+      isDirty(ref.current.draft)
+      && !(await confirm({ title: 'Discard your edits?', message: 'What you typed was not saved.', confirmLabel: 'Discard', cancelLabel: 'Keep editing', danger: true }))
+    ) return;
+    const { note, warning, busy } = ref.current;
+    if (busy === 'text') return;
+    if (!note || warning === 'deleted') {
+      update({ draft: startDraft(null) });
+      leaveTo(href.privateNotes());
+      return;
+    }
+    update({ draft: null, warning: null, error: '' });
+    if (warning) void check();
+  };
+
+  // ---------- The rest of the note ----------
+
+  /** Pin, archive, restore a version: written from the version on screen, never over a newer one. */
+  const change = async (make: (n: PrivateNote, now: Date) => NoteFields, done: string) => {
+    const { note: before, busy } = ref.current;
+    if (!before || busy) return;
+    update({ busy: 'other' });
+    try {
+      const after = await put(before.id, make(before, new Date()), before.rev);
+      const { draft } = ref.current;
+      update({
+        // The same version back: the server had this content already and stored nothing.
+        note: after.version === before.version ? before : after,
+        // Our own change must not look like someone else's to the draft. One that was behind already stays behind.
+        draft: draft && draft.rev === before.rev ? { ...draft, rev: after.rev } : draft,
+      });
+      invalidate('privateNotes');
+      notify(done);
+    } catch (e) {
+      if (hasStatus(e, 409)) {
+        const shown = await reload(before.id);
+        notify(shown ? `${NOTHING_DONE} Its current version is shown now.` : NOTHING_DONE, { tone: 'danger' });
+      } else if (isGone(e)) deletedElsewhere();
+      else notify(reason(e), { tone: 'danger' });
+    } finally {
+      update({ busy: null });
+    }
+  };
+
+  const remove = async () => {
+    for (let again = false; ; again = true) {
+      // Taken before the question: only the version the person was asked about may be deleted.
+      const { note } = ref.current;
+      if (!note) return;
+      const message = again ? `${NOTHING_DONE} Its current version is shown now. ${DELETE_MESSAGE}` : DELETE_MESSAGE;
+      if (!(await confirm({ title: 'Delete this note?', message, confirmLabel: 'Delete', danger: true }))) return;
+      if (ref.current.busy) return;
+      update({ busy: 'other' });
+      try {
+        await api.deletePrivateNote(note.id, note.rev).catch((e: unknown) => {
+          if (!isGone(e)) throw e;
+        });
+        invalidate('privateNotes');
+        notify('Note deleted');
+        leaveTo(href.privateNotes());
+        return;
+      } catch (e) {
+        if (!hasStatus(e, 409)) {
+          notify(reason(e), { tone: 'danger' });
+          return;
+        }
+        if (!(await reload(note.id)) || !mounted.current) return;
+      } finally {
+        update({ busy: null });
+      }
+    }
+  };
+
+  return { ...state, dirty, canSave: canSave(state), type, edit, cancel, save, keepMine, loadTheirs, saveAsNew, change, remove };
+}

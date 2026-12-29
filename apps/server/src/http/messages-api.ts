@@ -5,8 +5,8 @@ import { isFresh } from '../auth/sessions.js';
 import type { Db } from '../db/client.js';
 import { createMessageToken, listMessageTokens, revokeMessageToken } from '../domain/message-tokens.js';
 import {
-  deleteMessage, listMessageEvents, MESSAGE_STATUSES, MESSAGE_TYPES, messageCounts, messageDetailView, messageGroups,
-  messageSummaryView, pageMessages, requireMessage, updateMessage,
+  deleteMessage, MESSAGE_STATUSES, MESSAGE_TYPES, messageCounts, messageGroups, messageSummaryView, pageMessages, readMessage,
+  updateMessage,
 } from '../domain/messages.js';
 import { MAX_PAGE_SIZE } from '../domain/paging.js';
 import { rejectNul } from '../domain/validation.js';
@@ -51,17 +51,15 @@ export const messageRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db })
     return { groups: groups.map((g) => ({ to: g.to, count: g.count, waiting_author: g.waitingAuthor, latest: messageSummaryView(g.latest) })) };
   });
 
-  app.get('/messages/:id', async (req) => {
-    const { id } = parse(idParams, req.params);
-    return messageDetailView(await requireMessage(db, id), await listMessageEvents(db, id));
-  });
+  app.get('/messages/:id', async (req) => readMessage(db, parse(idParams, req.params).id));
 
   app.patch('/messages/:id', async (req) => {
     const { id } = parse(idParams, req.params);
     return messageSummaryView(await updateMessage(db, id, toMessagePatch(parse(messagePatchBody, req.body)), { ...apiEditor(req), access: 'full' }));
   });
 
-  app.delete('/messages/:id', async (req, reply) => {
+  // Deleting destroys the history, approvals included, so agents with a full token cannot do it.
+  app.delete('/messages/:id', { preHandler: requirePerson }, async (req, reply) => {
     await deleteMessage(db, parse(idParams, req.params).id);
     return reply.code(204).send();
   });

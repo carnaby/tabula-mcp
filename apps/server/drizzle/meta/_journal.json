@@ -225,6 +225,20 @@
       "when": 1795898208570,
       "tag": "0031_roles_off_legacy_state",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798479194924,
+      "tag": "0032_inbox_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798489580992,
+      "tag": "0033_passkey_registration_session",
+      "breakpoints": true
     }
   ]
 }

@@ -17,7 +17,8 @@ export function forgetLegacyToken(): void {
 export class ApiError extends Error {
   /** The error body; e.g. `candidates` of an ambiguous reference. */
   constructor(readonly status: number, message: string, readonly data: Record<string, unknown> = {}) {
-    super(message);
+    // An answer without a JSON body has no text of its own, and over HTTP/2 no status text either.
+    super(message || `The request failed (${status})`);
   }
 }
 
@@ -140,6 +141,10 @@ export const api = {
   messageCounts: (signal?: S) => request<MessageCounts>('GET', '/messages/counts', undefined, signal),
   message: (id: string, signal?: S) => request<MessageDetail>('GET', `/messages/${id}`, undefined, signal),
   updateMessage: (id: string, patch: MessagePatch) => request<MessageSummary>('PATCH', `/messages/${id}`, patch),
+  approvalOptions: (id: string, b: { expected_version: number; reply?: string }) =>
+    request<{ options: PublicKeyCredentialRequestOptionsJSON }>('POST', `/messages/${id}/approval/options`, b),
+  approveMessage: (id: string, b: { expected_version: number; reply?: string; response: object }) =>
+    request<MessageSummary>('POST', `/messages/${id}/approval`, b),
   deleteMessage: (id: string) => request<void>('DELETE', `/messages/${id}`),
   messageTokens: (signal?: S) => request<MessageToken[]>('GET', '/message-tokens', undefined, signal),
   createMessageToken: (project: string, name: string) => request<{ token: MessageToken; value: string }>('POST', '/message-tokens', { project, name }),

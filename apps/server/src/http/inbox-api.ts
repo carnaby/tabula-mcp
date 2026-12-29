@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Db } from '../db/client.js';
 import { notFound } from '../domain/errors.js';
 import { authenticateMessageToken, type InboxToken } from '../domain/message-tokens.js';
-import { type FeedCursor, getMessage, inboxFeed, listMessageEvents, messageDetailView, messageSummaryView, updateMessage } from '../domain/messages.js';
+import { type FeedCursor, inboxFeed, messageSummaryView, readMessage, updateMessage } from '../domain/messages.js';
 import { bearerToken } from './auth.js';
 import { messagePatchBody, toMessagePatch } from './message-body.js';
 import { parse } from './parse.js';
@@ -97,13 +97,8 @@ export const inboxApiRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db }
     };
   });
 
-  app.get('/messages/:id', async (req) => {
-    const { id } = parse(idParams, req.params);
-    const m = await getMessage(db, id);
-    // A message of another project is answered exactly like one that does not exist.
-    if (!m || m.toProject !== tokenOf(req).projectId) throw notFound(`message ${id} does not exist`);
-    return messageDetailView(m, await listMessageEvents(db, id));
-  });
+  // A message of another project is answered exactly like one that does not exist.
+  app.get('/messages/:id', async (req) => readMessage(db, parse(idParams, req.params).id, tokenOf(req).projectId));
 
   app.patch('/messages/:id', { bodyLimit: BODY_LIMIT }, async (req) => {
     const { id } = parse(idParams, req.params);

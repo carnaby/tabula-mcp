@@ -78,6 +78,10 @@ export function loggableError(err: unknown, depth = 0): unknown {
   return copy;
 }
 
-/** Postgres 23505, directly or as the cause drizzle wraps it in. */
-export const isUniqueViolation = (e: unknown): boolean =>
-  (e as { code?: unknown } | null)?.code === '23505' || (e as { cause?: { code?: unknown } } | null)?.cause?.code === '23505';
+/** A Postgres error code, directly or as the cause drizzle wraps it in. */
+const hasPgCode = (e: unknown, code: string): boolean =>
+  (e as { code?: unknown } | null)?.code === code || (e as { cause?: { code?: unknown } } | null)?.cause?.code === code;
+
+export const isUniqueViolation = (e: unknown): boolean => hasPgCode(e, '23505');
+/** A row this one refers to is gone. */
+export const isForeignKeyViolation = (e: unknown): boolean => hasPgCode(e, '23503');

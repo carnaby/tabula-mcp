@@ -995,6 +995,20 @@ span.transcript__time { color: var(--text-subtle); }
 }
 /* Like .t-md a.ref-link; the block is monospace already, and the size stays the block's so the lines do not shift. */
 .message-text__source a.ref-link { color: var(--accent); text-underline-offset: 2px; }
+/* A hidden character: its code comes before it, and a direction override inside does not reorder the text around it. */
+.hidden-char { unicode-bidi: isolate; }
+.hidden-char::before {
+  content: attr(data-code);
+  display: inline-block;
+  margin: 0 1px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--warn-soft);
+  color: var(--warn-soft-fg);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  font-weight: 600;
+}
 .message-text__note { margin: 0; font-size: var(--text-sm); }
 .message-text__toggle { justify-self: start; }
 .message-history { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }

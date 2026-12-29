@@ -1,9 +1,10 @@
 import { asc, eq, sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Db } from '../../src/db/client.js';
 import { messages } from '../../src/db/schema.js';
 import {
-  createMessage, deleteMessage, type FeedCursor, findMessageByRef, getMessage, inboxFeed, listMessageEvents, listMessageHeaders, type Message, type MessageActor,
-  messageCounts, messageDetailView, messageSummaryView, pageMessages, updateMessage,
+  approveMessage, createMessage, deleteMessage, type FeedCursor, findMessageByRef, getMessage, inboxFeed, listMessageEvents, listMessageHeaders, type Message, type MessageActor,
+  messageCounts, messageDetailView, messageSummaryView, pageMessages, readMessage, updateMessage,
 } from '../../src/domain/messages.js';
 import { seedProject, useTestDb } from '../helpers.js';
 
@@ -212,6 +213,15 @@ describe('updateMessage', () => {
     await expect(move(m, { reply: 'More' })).rejects.toMatchObject({ code: 'conflict' });
     m = await move(m, { status: 'in_progress' });
     expect(m.closedAt).toBeNull();
+    for (const patch of [
+      { status: 'in_progress' as const },
+      { status: 'waiting' as const, waitingOn: 'sender' as const },
+      { status: 'done' as const },
+      { status: 'rejected' as const, reply: 'No' },
+    ]) {
+      const approved = await approveMessage(db, (await send()).id, { expectedVersion: 1, reply: null, passkey: { name: 'Phone', credentialId: 'cred-1' } });
+      expect(await move(approved, patch), patch.status).toMatchObject({ status: patch.status });
+    }
   });
 
   it('limits a narrow token to open messages of its project and two states', async () => {
@@ -255,7 +265,218 @@ describe('updateMessage', () => {
   });
 });
 
+describe('approval', () => {
+  const key = { name: 'Phone', credentialId: 'cred-1' };
+  const human: MessageActor = { source: 'human', label: 'human', access: 'full' };
+  const approve = (m: Message, reply: string | null = null) => approveMessage(db, m.id, { expectedVersion: m.version, reply, passkey: key });
+  const approval = async (m: Message) => (await readMessage(db, m.id)).approval;
+  /** What an operator runs to take approvals back before a rollback: a change without a history entry. */
+  const rollBack = () => db.execute(sql`UPDATE messages SET status = 'waiting', waiting_on = 'author', updated_at = clock_timestamp(), version = version + 1 WHERE status = 'approved'`);
+  const current = async (m: Message) => (await getMessage(db, m.id))!;
+
+  it('approves a new or waiting request with the note and the passkey in one history entry', async () => {
+    const waiting = await move(await send(), { status: 'waiting', waitingOn: 'author', reply: 'Proposal' });
+    const m = await approve(waiting, 'Yes, without the migration.');
+    expect(m).toMatchObject({ status: 'approved', waitingOn: null, closedAt: null, version: 3 });
+    const events = await listMessageEvents(db, m.id);
+    expect(events).toHaveLength(3);
+    expect(events[2]).toMatchObject({ source: 'human', actor: 'human', fromStatus: 'waiting', toStatus: 'approved', reply: 'Yes, without the migration.', passkeyName: 'Phone', passkeyCredentialId: 'cred-1' });
+    const view = messageDetailView(m, events);
+    expect(view.approval).toEqual({ version: 2, at: events[2]!.at.toISOString(), by: 'author', passkey: 'Phone', note: 'Yes, without the migration.' });
+    expect(view.events[2]).toMatchObject({ passkey: 'Phone' });
+    expect(view.events[0]).toMatchObject({ passkey: null });
+    expect(JSON.stringify(view)).not.toContain('cred-1');
+    expect((await approve(await send())).status).toBe('approved');
+  });
+
+  it('approves a request that waits for the sender', async () => {
+    const m = await approve(await move(await send(), { status: 'waiting', waitingOn: 'sender', reply: 'Which port?' }));
+    expect(m).toMatchObject({ status: 'approved', waitingOn: null });
+    expect(await approval(m)).toMatchObject({ version: 2 });
+  });
+
+  it('refuses a report, another state and a stale version, and writes no event', async () => {
+    const refused = async (m: Message, code: string, message: string, version = m.version) => {
+      const before = await listMessageEvents(db, m.id);
+      await expect(approveMessage(db, m.id, { expectedVersion: version, reply: null, passkey: key }), message)
+        .rejects.toMatchObject({ code, message: expect.stringContaining(message) });
+      expect(await listMessageEvents(db, m.id)).toEqual(before);
+      expect(await current(m)).toMatchObject({ status: m.status, version: m.version });
+    };
+    await refused(await send({ type: 'report' }), 'bad_request', 'only a request can be approved');
+    await refused(await move(await send(), { status: 'in_progress' }), 'bad_request', 'a message cannot be approved from in_progress');
+    await refused(await approve(await send()), 'bad_request', 'a message cannot be approved from approved');
+    await refused(await move(await send(), { status: 'done' }), 'bad_request', 'a message cannot be approved from done');
+    await refused(await move(await send(), { status: 'rejected', reply: 'No' }), 'bad_request', 'a message cannot be approved from rejected');
+    const stale = await move(await send(), { reply: 'Changed' });
+    await refused(stale, 'conflict', 'message was changed meanwhile', 1);
+    // The version comes first: what the author read is not there any more, whatever the state says now.
+    await refused(await move(await send(), { status: 'in_progress' }), 'conflict', 'message was changed meanwhile', 1);
+    await refused(await send({ type: 'report' }), 'conflict', 'message was changed meanwhile', 2);
+    await expect(approveMessage(db, '00000000-0000-4000-8000-000000000000', { expectedVersion: 1, reply: null, passkey: key }))
+      .rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('does not let updateMessage approve, whoever asks', async () => {
+    const m = await send();
+    for (const actor of [full, narrow, human]) {
+      await expect(move(m, { status: 'approved', reply: 'Yes' }, actor)).rejects.toMatchObject({ code: 'forbidden', message: 'only the author approves, in the web UI with a passkey' });
+    }
+    expect(await current(m)).toMatchObject({ status: 'new', version: 1 });
+    const foreign = await send({ to: 'alpha', from: 'beta' });
+    await expect(move(foreign, { status: 'approved' }, narrow)).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it.each([['full access', full], ['a narrow token', narrow], ['the human', human]])('is withdrawn by a reply without a status from %s', async (_name, actor) => {
+    const m = await move(await approve(await send()), { reply: 'One question' }, actor);
+    expect(m).toMatchObject({ status: 'waiting', waitingOn: 'author', version: 3 });
+    expect((await listMessageEvents(db, m.id))[2]).toMatchObject({ fromStatus: 'approved', toStatus: 'waiting', waitingOn: 'author', reply: 'One question' });
+    expect(await approval(m)).toBeNull();
+  });
+
+  it.each([
+    ['waiting', { status: 'waiting' as const, waitingOn: 'author' as const }],
+    ['done', { status: 'done' as const }],
+  ])('stays while the work is in progress and ends at %s', async (_name, end) => {
+    const approved = await approve(await send(), 'Go');
+    const given = await approval(approved);
+    let m = await move(approved, { status: 'in_progress', reply: 'Taking it' });
+    expect(await approval(m)).toEqual(given);
+    m = await move(m, { reply: 'Half done' });
+    expect(await approval(m)).toEqual(given);
+    expect(given).toMatchObject({ version: 1, note: 'Go' });
+    m = await move(m, end);
+    expect(await approval(m)).toBeNull();
+  });
+
+  it('is withdrawn by a reply of the author during the work, not by one of an agent', async () => {
+    const started = await move(await approve(await send(), 'Go'), { status: 'in_progress' });
+    const given = await approval(started);
+    let m = started;
+    for (const actor of [full, narrow]) {
+      m = await move(m, { reply: 'Half done' }, actor);
+      expect(m).toMatchObject({ status: 'in_progress', waitingOn: null });
+      expect((await listMessageEvents(db, m.id)).at(-1)).toMatchObject({ fromStatus: null, toStatus: null });
+      expect(await approval(m)).toEqual(given);
+    }
+    m = await move(m, { reply: 'Stop, not like this.' }, human);
+    expect(m).toMatchObject({ status: 'waiting', waitingOn: 'author' });
+    expect((await listMessageEvents(db, m.id)).at(-1)).toMatchObject({
+      source: 'human', fromStatus: 'in_progress', toStatus: 'waiting', waitingOn: 'author', reply: 'Stop, not like this.',
+    });
+    expect(await approval(m)).toBeNull();
+  });
+
+  it('a reply of the author keeps the status of work without an approval in force', async () => {
+    const withdrawn = await move(await approve(await send()), { status: 'waiting', waitingOn: 'author' });
+    for (const before of [await send(), withdrawn]) {
+      const m = await move(await move(before, { status: 'in_progress' }), { reply: 'Thanks' }, human);
+      expect(m).toMatchObject({ status: 'in_progress', waitingOn: null });
+      expect((await listMessageEvents(db, m.id)).at(-1)).toMatchObject({ fromStatus: null, toStatus: null });
+    }
+  });
+
+  it('is not back when the approved work is reopened', async () => {
+    let m = await move(await approve(await send()), { status: 'in_progress' });
+    m = await move(m, { status: 'done' });
+    m = await move(m, { status: 'in_progress' });
+    expect(await approval(m)).toBeNull();
+  });
+
+  it('is not back when a withdrawn approval is followed by in_progress', async () => {
+    let m = await move(await approve(await send()), { status: 'waiting', waitingOn: 'author' });
+    m = await move(m, { status: 'in_progress' });
+    expect(await approval(m)).toBeNull();
+  });
+
+  it('carries the latest approval after a second one', async () => {
+    let m = await move(await approve(await send(), 'First'), { reply: 'Changed the plan' });
+    m = await approve(m, 'Second');
+    const events = await listMessageEvents(db, m.id);
+    expect(await approval(m)).toEqual({ version: 3, at: events.at(-1)!.at.toISOString(), by: 'author', passkey: 'Phone', note: 'Second' });
+  });
+
+  it('is not reported after it was taken back without a history entry', async () => {
+    const approved = await approve(await send());
+    await rollBack();
+    expect(await approval(approved)).toBeNull();
+    // Whoever read the message while it was approved has to read it again.
+    await expect(move(approved, { status: 'in_progress' })).rejects.toMatchObject({ code: 'conflict' });
+    const m = await move(await current(approved), { status: 'in_progress' });
+    expect(await approval(m)).toBeNull();
+  });
+
+  it('is null before anybody approved', async () => {
+    expect(await approval(await send())).toBeNull();
+  });
+
+  it('lets exactly one of two simultaneous takers win', async () => {
+    const m = await approve(await send());
+    const results = await Promise.allSettled([move(m, { status: 'in_progress' }), move(m, { status: 'in_progress' })]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((r) => r.status === 'rejected')).toMatchObject({ reason: { code: 'conflict' } });
+  });
+
+  it('lets exactly one of an approval and a reply on one version win', async () => {
+    const m = await send();
+    const results = await Promise.allSettled([approve(m), move(m, { reply: 'One more detail' })]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((r) => r.status === 'rejected')).toMatchObject({ reason: { code: 'conflict' } });
+    expect(await listMessageEvents(db, m.id)).toHaveLength(2);
+  });
+
+  it('stores a note trimmed or not at all, within the limit of a reply', async () => {
+    expect((await listMessageEvents(db, (await approve(await send(), '   ')).id))[1]!.reply).toBeNull();
+    expect((await listMessageEvents(db, (await approve(await send(), ' Go. ')).id))[1]!.reply).toBe('Go.');
+    const m = await send();
+    for (const note of ['x'.repeat(20_001), `a${NUL}b`]) {
+      await expect(approve(m, note)).rejects.toMatchObject({ code: 'bad_request' });
+    }
+    expect(await current(m)).toMatchObject({ status: 'new', version: 1 });
+  });
+
+  it('counts as open, not as waiting for the author, and a narrow token takes it on but does not close it', async () => {
+    const m = await approve(await move(await send(), { status: 'waiting', waitingOn: 'author' }));
+    expect((await pageMessages(db, {})).items.map((x) => x.id)).toEqual([m.id]);
+    expect((await pageMessages(db, { status: 'waiting' })).total).toBe(0);
+    expect((await pageMessages(db, { status: 'archive' })).total).toBe(0);
+    expect(await messageCounts(db)).toEqual({ open: 1, waiting_author: 0 });
+    expect((await listMessageHeaders(db, { waitingOn: 'author', limit: 10 })).items).toEqual([]);
+    expect((await inboxFeed(db, 'beta')).items.map((x) => x.id)).toEqual([m.id]);
+    await expect(move(m, { status: 'done' }, narrow)).rejects.toMatchObject({ code: 'forbidden' });
+    expect(await move(m, { status: 'in_progress' }, narrow)).toMatchObject({ status: 'in_progress' });
+  });
+});
+
 describe('reading', () => {
+  it('reads a message and its history as they were at one moment', async () => {
+    const m = await send();
+    // The reader has the message and waits for its history while somebody changes both.
+    const { reading } = await db.transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE message_events IN ACCESS EXCLUSIVE MODE`);
+      const reading = readMessage(db, m.id);
+      await expect.poll(async () => {
+        const rows = await tx.execute(sql`SELECT 1 FROM pg_locks WHERE relation = 'message_events'::regclass AND NOT granted`);
+        return rows.length;
+      }).toBe(1);
+      await updateMessage(tx as unknown as Db, m.id, { expectedVersion: 1, reply: 'One more thing', status: 'in_progress' }, full);
+      return { reading };
+    });
+    const read = await reading;
+    expect(read).toMatchObject({ version: 1, status: 'new' });
+    expect(read.events.map((e) => e.version)).toEqual([1]);
+    expect(await readMessage(db, m.id)).toMatchObject({ version: 2, events: [{ version: 1 }, { version: 2 }] });
+  });
+
+  it('reads nothing of another project for a reader bound to one', async () => {
+    const m = await send();
+    expect(await readMessage(db, m.id, 'beta')).toMatchObject({ id: m.id });
+    const missing = { code: 'not_found', message: `message ${m.id} does not exist` };
+    await expect(readMessage(db, m.id, 'alpha')).rejects.toMatchObject(missing);
+    await deleteMessage(db, m.id);
+    await expect(readMessage(db, m.id, 'beta')).rejects.toMatchObject(missing);
+  });
+
   it('lists open messages by default and closed ones in the archive', async () => {
     const open = await send();
     const closed = await move(await send({ title: 'Closed' }), { status: 'done' });

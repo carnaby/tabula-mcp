@@ -2,7 +2,7 @@
   "name": "@tabula/shared",
   "private": true,
   "type": "module",
-  "description": "Pure helpers the server and the web UI share: references, grouping files by folder, report titles, the Copy for Claude, tidy and compact texts, activity paging.",
+  "description": "Pure helpers the server and the web UI share: references, grouping files by folder, report titles, the Copy for Claude, tidy and compact texts, activity paging, finding hidden characters.",
   "license": "MIT",
   "files": ["dist"],
   "exports": {
@@ -12,7 +12,8 @@
     "./copy-prompt": { "types": "./dist/copy-prompt.d.ts", "default": "./dist/copy-prompt.js" },
     "./tidy-prompt": { "types": "./dist/tidy-prompt.d.ts", "default": "./dist/tidy-prompt.js" },
     "./compact-prompt": { "types": "./dist/compact-prompt.d.ts", "default": "./dist/compact-prompt.js" },
-    "./activity": { "types": "./dist/activity.d.ts", "default": "./dist/activity.js" }
+    "./activity": { "types": "./dist/activity.d.ts", "default": "./dist/activity.js" },
+    "./hidden-characters": { "types": "./dist/hidden-characters.d.ts", "default": "./dist/hidden-characters.js" }
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

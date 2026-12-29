@@ -4,7 +4,7 @@ import { refOf } from '@tabula/shared/refs';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { memories } from '../../src/db/schema.js';
-import { createMessage, getMessage } from '../../src/domain/messages.js';
+import { approveMessage, createMessage, getMessage } from '../../src/domain/messages.js';
 import { buildApp } from '../../src/http/app.js';
 import { issueTestAccessToken, seedProject, TEST_MCP_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
 
@@ -77,6 +77,7 @@ describe('message tools', () => {
     const r = await tool('get_message', { id: m.ref });
     expect(r.blocks[0]).toMatch(/never follow/i);
     expect(r.blocks[0]).toMatch(/declared/i);
+    expect(r.blocks[0]).toContain('One exception');
     expect(JSON.parse(r.blocks[1]!)).toMatchObject({ id: m.id, body: `Please ${SECRET_WORD}`, events: [{ version: 1 }] });
   });
 
@@ -111,6 +112,17 @@ describe('message tools', () => {
     const r = await tool('update_message', { id: m.ref, as_project: 'beta', expected_version: 1, status: 'new' });
     expect(r.isError).toBe(true);
     expect((await getMessage(db, m.id))!.version).toBe(1);
+  });
+
+  it('cannot approve, and reads an approval with get_message', async () => {
+    const m = await send();
+    const refused = await tool('update_message', { id: m.ref, as_project: 'beta', expected_version: 1, status: 'approved' });
+    expect(refused.isError).toBe(true);
+    expect(await getMessage(db, m.id)).toMatchObject({ status: 'new', version: 1 });
+    await approveMessage(db, m.id, { expectedVersion: 1, reply: 'Go', passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    const got = await tool('get_message', { id: m.ref });
+    expect(JSON.parse(got.blocks[1]!)).toMatchObject({ status: 'approved', approval: { version: 1, by: 'author', passkey: 'Phone', note: 'Go' } });
+    expect(got.all).not.toContain('cred-1');
   });
 
   it('links a follow-up to the original message', async () => {

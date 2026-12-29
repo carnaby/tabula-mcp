@@ -7,7 +7,7 @@ import { isUuid, type Q } from '../oauth/store.js';
 import { hashSecret } from '../secrets.js';
 
 export type Passkey = typeof passkeys.$inferSelect;
-export type ChallengePurpose = 'login' | 'register';
+export type ChallengePurpose = 'login' | 'register' | 'approve' | 'add';
 export const CHALLENGE_TTL_MS = 5 * 60_000;
 const NAME_MAX = 60;
 
@@ -27,7 +27,7 @@ export async function findPasskey(db: Db, credentialId: string): Promise<Passkey
 export function cleanPasskeyName(raw: string, fallback: string): string {
   const name = raw.replace(/\s+/g, ' ').trim() || fallback;
   if ([...name].length > NAME_MAX) throw badRequest(`a passkey name is at most ${NAME_MAX} characters`);
-  if (/[\p{Cc}\p{Cf}]/u.test(name)) throw badRequest('a passkey name may not contain control or invisible characters');
+  if (/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(name)) throw badRequest('a passkey name may not contain control or invisible characters');
   return name;
 }
 
@@ -87,18 +87,22 @@ export async function webauthnUserId(db: Db): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(Buffer.from((row!.value as { id: string }).id, 'base64url'));
 }
 
+/** What a signature is for, as stored with its challenge. */
+export const challengeBinding = (parts: readonly (string | number | null)[]): string => hashSecret(JSON.stringify(parts));
+
+/** An approve or add challenge needs a `binding` (the database refuses it without one); the other purposes have none. */
 export async function saveChallenge(
-  db: Db, input: { challenge: string; purpose: ChallengePurpose; registrationId: string | null; now: Date },
+  db: Db, input: { challenge: string; purpose: ChallengePurpose; registrationId: string | null; binding?: string | null; now: Date },
 ): Promise<void> {
   await db.insert(webauthnChallenges).values({
     challengeSha256: hashSecret(input.challenge), purpose: input.purpose, registrationId: input.registrationId,
-    createdAt: input.now, expiresAt: new Date(input.now.getTime() + CHALLENGE_TTL_MS),
+    bindingSha256: input.binding ?? null, createdAt: input.now, expiresAt: new Date(input.now.getTime() + CHALLENGE_TTL_MS),
   });
 }
 
-/** Single use: deleted as it is checked, so a replayed response finds nothing. */
+/** Single use: deleted as it is checked, so a replayed response finds nothing. Purpose, registration and binding must match exactly. */
 export async function consumeChallenge(
-  db: Db, challenge: string, purpose: ChallengePurpose, registrationId: string | null, now: Date,
+  db: Db, challenge: string, purpose: ChallengePurpose, registrationId: string | null, now: Date, binding: string | null = null,
 ): Promise<boolean> {
   const rows = await db
     .delete(webauthnChallenges)
@@ -107,6 +111,7 @@ export async function consumeChallenge(
         eq(webauthnChallenges.challengeSha256, hashSecret(challenge)),
         eq(webauthnChallenges.purpose, purpose),
         registrationId === null ? isNull(webauthnChallenges.registrationId) : eq(webauthnChallenges.registrationId, registrationId),
+        binding === null ? isNull(webauthnChallenges.bindingSha256) : eq(webauthnChallenges.bindingSha256, binding),
         gt(webauthnChallenges.expiresAt, now),
       ),
     )

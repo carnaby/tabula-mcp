@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { messages, oauthAccessTokens, oauthConnections } from '../../src/db/schema.js';
-import { createMessage, type Message, updateMessage } from '../../src/domain/messages.js';
+import { approveMessage, createMessage, type Message, updateMessage } from '../../src/domain/messages.js';
 import { buildApp } from '../../src/http/app.js';
 import {
   issueTestAccessToken, seedProject, TEST_APP_TOKEN, TEST_MCP_TOKEN, TEST_PUBLIC_URL, TEST_TOKEN, testConfig, useTestAppToken, useTestDb,
@@ -88,6 +88,17 @@ describe('GET /app-api/v1/messages', () => {
     expect(await titles('?status=archive')).toEqual(['done']);
     expect(await titles('?status=new&to=alpha')).toEqual(['beta to alpha']);
     expect(await titles('?status=all')).toHaveLength(6);
+  });
+
+  it('lists an approved message as open and under its status, as a header without the approval', async () => {
+    const m = await send();
+    await approveMessage(db, m.id, { expectedVersion: 1, reply: 'SECRET-NOTE', passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    for (const query of ['', '?status=approved']) {
+      const res = await list(query);
+      expect(res.json().items, query).toEqual([expect.objectContaining({ id: m.id, status: 'approved', waiting_on: null, version: 2 })]);
+      expect(res.json().items[0]).not.toHaveProperty('approval');
+      expect(res.body).not.toContain('SECRET-NOTE');
+    }
   });
 
   it('shows a message from an agent outside any project as external, with the connection and its description', async () => {

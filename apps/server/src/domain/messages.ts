@@ -10,10 +10,10 @@ import { requireProject } from './projects.js';
 import { AUTHOR_SENDER, charCount, EXTERNAL_SENDER, rejectNul } from './validation.js';
 
 export const MESSAGE_TYPES = ['request', 'report'] as const;
-export const MESSAGE_STATUSES = ['new', 'in_progress', 'waiting', 'done', 'rejected'] as const;
+export const MESSAGE_STATUSES = ['new', 'in_progress', 'waiting', 'approved', 'done', 'rejected'] as const;
 /** What an update can set: `new` is only where a message starts. */
 export const UPDATE_STATUSES = ['in_progress', 'waiting', 'done', 'rejected'] as const;
-export const OPEN_STATUSES = ['new', 'in_progress', 'waiting'] as const;
+export const OPEN_STATUSES = ['new', 'in_progress', 'waiting', 'approved'] as const;
 export const CLOSED_STATUSES = ['done', 'rejected'] as const;
 export const WAITING_ON = ['author', 'sender'] as const;
 export const MESSAGE_LIMITS = { title: 200, body: 50_000, reply: 20_000, sender: 80 } as const;
@@ -46,6 +46,7 @@ const TRANSITIONS: Record<MessageStatus, readonly MessageStatus[]> = {
   new: ['in_progress', 'waiting', 'done', 'rejected'],
   in_progress: ['waiting', 'done', 'rejected'],
   waiting: ['in_progress', 'waiting', 'done', 'rejected'],
+  approved: ['in_progress', 'waiting', 'done', 'rejected'],
   done: ['in_progress', 'waiting'],
   rejected: ['in_progress', 'waiting'],
 };
@@ -129,18 +130,52 @@ export async function createMessage(
   });
 }
 
-export async function updateMessage(db: Db, id: string, patch: MessagePatch, actor: MessageActor): Promise<Message> {
-  const reply = patch.reply?.trim() || undefined;
+/** The note of an approval as stored: trimmed, null when empty; checks NUL and the 20 000-character limit. */
+export function normalizeReply(raw: string | undefined): string | null {
+  const reply = raw?.trim() || null;
   if (reply) checkLimit(reply, 'reply');
+  return reply;
+}
+
+type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
+
+/** The row locked for the rest of the transaction. With `project`, a message to another project does not exist. */
+async function lockMessage(tx: Tx, id: string, project?: string): Promise<Message> {
+  const [row] = await tx
+    .select()
+    .from(messages)
+    .where(and(eq(messages.id, id), project === undefined ? undefined : eq(messages.toProject, project)))
+    .for('update');
+  if (!row) throw notFound(`message ${id} does not exist`);
+  return row;
+}
+
+function assertVersion(m: Message, expectedVersion: number): void {
+  if (expectedVersion !== m.version) {
+    throw conflict(`message was changed meanwhile (now version ${m.version}, you read ${expectedVersion}). Read it again.`);
+  }
+}
+
+/** Writes the next version of a locked message together with its history entry. */
+async function writeVersion(
+  tx: Tx,
+  cur: Message,
+  change: Pick<Message, 'status' | 'waitingOn' | 'closedAt'>,
+  event: Omit<typeof messageEvents.$inferInsert, 'messageId' | 'version'>,
+): Promise<Message> {
+  const version = cur.version + 1;
+  const [row] = await tx.update(messages).set({ ...change, version }).where(eq(messages.id, cur.id)).returning();
+  await tx.insert(messageEvents).values({ ...event, messageId: cur.id, version });
+  return row!;
+}
+
+export async function updateMessage(db: Db, id: string, patch: MessagePatch, actor: MessageActor): Promise<Message> {
+  const reply = normalizeReply(patch.reply);
   return db.transaction(async (tx) => {
     // For a narrow token a message of another project is the same as no message. The project is in the locking select
     // itself, so the token never waits on (and never learns from the wait about) a message it may not see.
-    const [cur] = await tx
-      .select()
-      .from(messages)
-      .where(and(eq(messages.id, id), actor.access === 'inbox' ? eq(messages.toProject, actor.project) : undefined))
-      .for('update');
-    if (!cur) throw notFound(`message ${id} does not exist`);
+    const cur = await lockMessage(tx, id, actor.access === 'inbox' ? actor.project : undefined);
+    if (patch.status === 'approved') throw forbidden('only the author approves, in the web UI with a passkey');
     const wasClosed = isClosed(cur.status);
     if (actor.access === 'inbox') {
       if (wasClosed) throw forbidden('a closed message cannot be changed with an inbox token');
@@ -150,9 +185,7 @@ export async function updateMessage(db: Db, id: string, patch: MessagePatch, act
         throw forbidden('an inbox token cannot change the status of a message waiting for the author');
       }
     }
-    if (patch.expectedVersion !== cur.version) {
-      throw conflict(`message was changed meanwhile (now version ${cur.version}, you read ${patch.expectedVersion}). Read it again.`);
-    }
+    assertVersion(cur, patch.expectedVersion);
     if (!reply && !patch.status) throw badRequest('pass a reply, a status or both');
     if (patch.status === 'waiting' && !patch.waitingOn) throw badRequest('status waiting needs waiting_on: author or sender');
     if (patch.waitingOn && patch.status !== 'waiting') throw badRequest('waiting_on goes only with status waiting');
@@ -166,27 +199,59 @@ export async function updateMessage(db: Db, id: string, patch: MessagePatch, act
       const same = patch.status === cur.status && patch.waitingOn === (cur.waitingOn ?? undefined);
       if (same || !TRANSITIONS[cur.status].includes(patch.status)) throw badRequest(`a message cannot go from ${cur.status} to ${patch.status}`);
     }
-    const status = patch.status ?? cur.status;
-    const waitingOn = status === 'waiting' ? (patch.waitingOn ?? cur.waitingOn) : null;
+    // An approval covers the message as the author saw it, so a reply that does not take it on withdraws it. Once the work
+    // runs, only the author's own reply does: agents report on their work there.
+    const withdraws = !patch.status && (cur.status === 'approved'
+      || (actor.source === 'human' && cur.status === 'in_progress' && approvalView(cur, await listMessageEvents(tx, id)) !== null));
+    const move: Pick<MessagePatch, 'status' | 'waitingOn'> = withdraws ? { status: 'waiting', waitingOn: 'author' } : patch;
+    const status = move.status ?? cur.status;
+    const waitingOn = status === 'waiting' ? (move.waitingOn ?? cur.waitingOn) : null;
     const closedAt = isClosed(status) ? (wasClosed ? cur.closedAt : new Date()) : null;
-    const version = cur.version + 1;
-    const [row] = await tx.update(messages).set({ status, waitingOn, closedAt, version }).where(eq(messages.id, id)).returning();
-    await tx.insert(messageEvents).values({
-      messageId: id, source: actor.source, actor: actor.label, actorModel: actor.model ?? null, version, reply: reply ?? null,
-      fromStatus: patch.status ? cur.status : null,
-      toStatus: patch.status ?? null,
-      waitingOn: patch.status === 'waiting' ? patch.waitingOn : null,
+    return writeVersion(tx, cur, { status, waitingOn, closedAt }, {
+      source: actor.source, actor: actor.label, actorModel: actor.model ?? null, reply,
+      fromStatus: move.status ? cur.status : null,
+      toStatus: move.status ?? null,
+      waitingOn: move.status === 'waiting' ? move.waitingOn : null,
     });
-    return row!;
   });
 }
 
-export async function getMessage(db: Db, id: string): Promise<Message | undefined> {
+/** 409 on another version, then 400 unless it is a request in new or waiting. */
+export function assertApprovable(m: Message, expectedVersion: number): void {
+  assertVersion(m, expectedVersion);
+  if (m.type !== 'request') throw badRequest('only a request can be approved');
+  if (m.status !== 'new' && m.status !== 'waiting') throw badRequest(`a message cannot be approved from ${m.status}`);
+}
+
+/**
+ * The author's approval: agents act on an approved request without asking again. The caller must have verified the
+ * passkey assertion for this message and version.
+ */
+export async function approveMessage(
+  db: Db,
+  id: string,
+  input: { expectedVersion: number; reply: string | null; passkey: { name: string; credentialId: string } },
+): Promise<Message> {
+  const reply = normalizeReply(input.reply ?? undefined);
+  return db.transaction(async (tx) => {
+    const cur = await lockMessage(tx, id);
+    assertApprovable(cur, input.expectedVersion);
+    return writeVersion(tx, cur, { status: 'approved', waitingOn: null, closedAt: null }, {
+      source: 'human', actor: 'human', reply, fromStatus: cur.status, toStatus: 'approved',
+      passkeyName: input.passkey.name, passkeyCredentialId: input.passkey.credentialId,
+    });
+  });
+}
+
+/** The database or a transaction, to read from. */
+type Reader = Pick<Db, 'select'>;
+
+export async function getMessage(db: Reader, id: string): Promise<Message | undefined> {
   const [row] = await db.select().from(messages).where(eq(messages.id, id));
   return row;
 }
 
-export async function requireMessage(db: Db, id: string): Promise<Message> {
+export async function requireMessage(db: Reader, id: string): Promise<Message> {
   const m = await getMessage(db, id);
   if (!m) throw notFound(`message ${id} does not exist`);
   return m;
@@ -219,7 +284,7 @@ export async function requireMessageByRef(db: Db, raw: string): Promise<Message>
   return m;
 }
 
-export const listMessageEvents = (db: Db, id: string): Promise<MessageEvent[]> =>
+export const listMessageEvents = (db: Reader, id: string): Promise<MessageEvent[]> =>
   db.select().from(messageEvents).where(eq(messageEvents.messageId, id)).orderBy(asc(messageEvents.version));
 
 function statusCondition(status: MessageStatusFilter): SQL | undefined {
@@ -413,7 +478,27 @@ const eventView = (e: MessageEvent) => ({
   to_status: e.toStatus,
   waiting_on: e.waitingOn,
   reply: e.reply,
+  passkey: e.passkeyName,
 });
+
+export type ApprovalView = { version: number; at: string; by: 'author'; passkey: string; note: string | null };
+
+/**
+ * The approval in force, or null: the latest one while the message is approved, and while it is in progress straight
+ * from approved. `events` are in version order. The status of the message counts too, because a rollback of the server
+ * takes approvals back without a history entry. `version` is the one the author saw.
+ */
+export function approvalView(m: Pick<Message, 'status'>, events: MessageEvent[]): ApprovalView | null {
+  const i = events.findLastIndex((e) => e.toStatus === 'approved');
+  const approval = events[i];
+  if (!approval?.passkeyName) return null;
+  const since = events.slice(i + 1).filter((e) => e.toStatus !== null);
+  const inForce =
+    m.status === 'approved' ? since.length === 0
+    : m.status === 'in_progress' && since.length === 1 && since[0]!.fromStatus === 'approved' && since[0]!.toStatus === 'in_progress';
+  if (!inForce) return null;
+  return { version: approval.version - 1, at: approval.at.toISOString(), by: 'author', passkey: approval.passkeyName, note: approval.reply };
+}
 
 export const messageDetailView = (m: Message, events: MessageEvent[]) => ({
   ...messageSummaryView(m),
@@ -423,4 +508,19 @@ export const messageDetailView = (m: Message, events: MessageEvent[]) => ({
   model: m.createdByModel,
   closed_at: m.closedAt?.toISOString() ?? null,
   events: events.map(eventView),
+  approval: approvalView(m, events),
 });
+
+/**
+ * A message with its text, history and approval, all as they were at one moment: a change between two reads would show an
+ * approval next to the wrong status. With `project`, a message to another project does not exist.
+ */
+export const readMessage = (db: Db, id: string, project?: string): Promise<ReturnType<typeof messageDetailView>> =>
+  db.transaction(
+    async (tx) => {
+      const m = await requireMessage(tx, id);
+      if (project !== undefined && m.toProject !== project) throw notFound(`message ${id} does not exist`);
+      return messageDetailView(m, await listMessageEvents(tx, id));
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );

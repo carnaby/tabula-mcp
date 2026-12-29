@@ -6,7 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import { authenticateMessageToken, createMessageToken, listMessageTokens, revokeMessageToken } from '../../src/domain/message-tokens.js';
-import { createMessage, getMessage, listMessageEvents, type Message, updateMessage } from '../../src/domain/messages.js';
+import { approveMessage, createMessage, getMessage, listMessageEvents, type Message, updateMessage } from '../../src/domain/messages.js';
 import { buildApp } from '../../src/http/app.js';
 import { seedProject, TEST_PUBLIC_URL, TEST_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
 import { signedInCookie } from '../oauth-flow.js';
@@ -194,6 +194,48 @@ describe('what the narrow token opens', () => {
     const waiting = await call('PATCH', `${base}/${message.id}`, { expected_version: 2, status: 'waiting', waiting_on: 'author' });
     expect(waiting.json()).toMatchObject({ status: 'waiting', waiting_on: 'author', version: 3 });
     expect((await listMessageEvents(db, message.id))[1]).toMatchObject({ actor: 'token:reader', source: 'agent', reply: 'Checking' });
+  });
+
+  it('cannot approve', async () => {
+    const res = await call('PATCH', `${base}/${message.id}`, { expected_version: 1, status: 'approved' });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ message: 'only the author approves, in the web UI with a passkey' });
+    expect(await getMessage(db, message.id)).toMatchObject({ status: 'new', version: 1 });
+  });
+
+  it('reads an approval in the detail, without the credential id', async () => {
+    await approveMessage(db, message.id, { expectedVersion: 1, reply: 'Go', passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    const res = await call('GET', `${base}/${message.id}`);
+    expect(res.json()).toMatchObject({ status: 'approved', approval: { version: 1, by: 'author', passkey: 'Phone', note: 'Go' } });
+    expect(res.body).not.toContain('cred-1');
+  });
+
+  describe('on an approved message', () => {
+    const url = () => `${base}/${message.id}`;
+    beforeEach(async () => {
+      await approveMessage(db, message.id, { expectedVersion: 1, reply: 'Go', passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    });
+
+    it('lists it in the feed as approved', async () => {
+      expect((await call('GET', base)).json().items).toMatchObject([{ id: message.id, status: 'approved', waiting_on: null, version: 2 }]);
+    });
+
+    it('takes the work on, and the approval stays in force', async () => {
+      const given = (await call('GET', url())).json().approval;
+      const res = await call('PATCH', url(), { expected_version: 2, status: 'in_progress' });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ status: 'in_progress', version: 3 });
+      expect(given).toMatchObject({ version: 1, note: 'Go' });
+      expect((await call('GET', url())).json()).toMatchObject({ status: 'in_progress', approval: given });
+    });
+
+    it('withdraws the approval with a reply without a status, and then cannot start with the old version', async () => {
+      const res = await call('PATCH', url(), { expected_version: 2, reply: 'One question' });
+      expect(res.json()).toMatchObject({ status: 'waiting', waiting_on: 'author', version: 3 });
+      expect((await call('GET', url())).json().approval).toBeNull();
+      expect((await call('PATCH', url(), { expected_version: 2, status: 'in_progress' })).statusCode).toBe(403);
+      expect(await getMessage(db, message.id)).toMatchObject({ status: 'waiting', version: 3 });
+    });
   });
 
   it('answers a stale version with 409', async () => {

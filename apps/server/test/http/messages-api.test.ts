@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { refOf } from '@tabula/shared/refs';
 import { createMessageToken, listMessageTokens } from '../../src/domain/message-tokens.js';
-import { createMessage, getMessage, type Message, updateMessage } from '../../src/domain/messages.js';
+import { approveMessage, createMessage, getMessage, type Message, updateMessage } from '../../src/domain/messages.js';
 import { memories, messages } from '../../src/db/schema.js';
 import { buildApp } from '../../src/http/app.js';
 import { seedProject, TEST_PUBLIC_URL, TEST_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
@@ -85,6 +85,41 @@ describe('/api/messages', () => {
   it('answers a stale version with 409', async () => {
     await call('PATCH', `/api/messages/${message.id}`, { expected_version: 1, reply: 'One' });
     expect((await call('PATCH', `/api/messages/${message.id}`, { expected_version: 1, reply: 'Two' })).statusCode).toBe(409);
+  });
+
+  it.each([
+    ['the session', () => ui],
+    ['a full OAuth token', () => ({ authorization: `Bearer ${TEST_TOKEN}` })],
+  ])('does not let %s approve with PATCH', async (_name, headers) => {
+    const res = await app.inject({ method: 'PATCH', url: `/api/messages/${message.id}`, headers: headers(), payload: { expected_version: 1, status: 'approved' } });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ message: 'only the author approves, in the web UI with a passkey' });
+    expect(await getMessage(db, message.id)).toMatchObject({ status: 'new', version: 1 });
+  });
+
+  it('shows the approval in the detail', async () => {
+    await approveMessage(db, message.id, { expectedVersion: 1, reply: 'Go', passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    const res = await call('GET', `/api/messages/${message.id}`);
+    expect(res.json()).toMatchObject({ status: 'approved', approval: { version: 1, by: 'author', passkey: 'Phone', note: 'Go' } });
+    expect(res.body).not.toContain('cred-1');
+  });
+
+  it('withdraws the approval during the work with a reply of the web session, not with one of an /api OAuth token', async () => {
+    await approveMessage(db, message.id, { expectedVersion: 1, reply: null, passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    await updateMessage(db, message.id, { expectedVersion: 2, status: 'in_progress' }, { source: 'agent', label: 'test', access: 'full' });
+    const reply = (version: number, headers: Record<string, string>) =>
+      app.inject({ method: 'PATCH', url: `/api/messages/${message.id}`, headers, payload: { expected_version: version, reply: 'Wait' } });
+    expect((await reply(3, { authorization: `Bearer ${TEST_TOKEN}` })).json()).toMatchObject({ status: 'in_progress', version: 4 });
+    expect((await call('GET', `/api/messages/${message.id}`)).json().approval).not.toBeNull();
+    expect((await reply(4, ui)).json()).toMatchObject({ status: 'waiting', waiting_on: 'author', version: 5 });
+    expect((await call('GET', `/api/messages/${message.id}`)).json().approval).toBeNull();
+  });
+
+  it('deletes only for the web session: an /api OAuth token gets 403', async () => {
+    const res = await app.inject({ method: 'DELETE', url: `/api/messages/${message.id}`, headers: { authorization: `Bearer ${TEST_TOKEN}` } });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ error: 'forbidden' });
+    expect(await getMessage(db, message.id)).toBeDefined();
   });
 
   it('deletes', async () => {

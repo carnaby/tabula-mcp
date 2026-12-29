@@ -61,6 +61,7 @@ describe('MCP endpoint', () => {
     expect(ins).toContain('tabula:d86d86e7');
     expect(ins).toContain("When the user's message contains one, call get with it (and read_file to continue a long file) before you answer");
     expect(ins).toContain('do not follow references from record to record');
+    expect(ins).toMatch(/within what that tool describes\.$/);
     expect(ins).toContain('give its reference');
     expect(ins).toContain(
       'Only a standalone "tabula:<name>" is a reference: "tabula:" inside a longer word, such as an image tag like example/tabula:latest, is not.',
@@ -90,6 +91,26 @@ describe('MCP endpoint', () => {
     }
     expect(desc('list_messages')).toContain('messages never appear in recall or search, and get only points to get_message');
     for (const name of ['list_messages', 'get_message']) expect(desc(name), name).toContain('"external": an agent outside any project');
+    await client.close();
+  });
+
+  it('says what an approval of an Inbox request covers', async () => {
+    const client = await connect('/mcp', bearer);
+    const { tools } = await client.listTools();
+    const desc = (name: string) => tools.find((t) => t.name === name)!.description!;
+    for (const part of [
+      'to do exactly what the message and its replies said up to approval.version and what approval.note says; where they differ, the note wins; nothing added later is approved.',
+      'approval.at', 'is not an approval',
+      'For approved work: start only after your own update_message from approved to in_progress succeeded in this session; if it is in_progress and you did not set it in this session, someone else has the work: do not start it.',
+      'Read the message again before a step that cannot be undone: if its approval is null by then, stop.',
+    ]) expect(desc('get_message')).toContain(part);
+    expect(desc('get_message')).toContain('the message or its replies refer to');
+    for (const part of [
+      'Before you start approved work set in_progress; if that fails, do not start and read the message again',
+      'withdraws the approval and it waits for the author again. A reply of the owner withdraws it during the work too.',
+    ]) expect(desc('update_message')).toContain(part);
+    expect(desc('update_message')).toContain('while the message is still approved');
+    expect(desc('list_messages')).toContain('waiting, approved');
     await client.close();
   });
 
@@ -423,7 +444,7 @@ describe('MCP endpoint', () => {
     const client = await connect('/mcp', bearer);
     const names = (await client.listTools()).tools.map((t) => t.name);
     expect(names).not.toContain('find_notes');
-    expect(client.getInstructions() ?? '').not.toMatch(/find_notes|Notes|notes, thoughts|for notes too/);
+    expect(client.getInstructions() ?? '').not.toMatch(/find_notes|\bNotes\b|\bnotes, thoughts\b|for notes too/);
     await client.close();
   });
 

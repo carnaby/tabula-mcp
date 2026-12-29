@@ -74,15 +74,42 @@ export function signInPage(view: { next: string; reason: 'signin' | 'fresh'; noP
   );
 }
 
-export function registerPage(view: { token: string; defaultName: string; next: string }): string {
+const nameField = (defaultName: string): string =>
+  `<label for="name">Name of this passkey<input id="name" type="text" maxlength="60" value="${esc(defaultName)}"></label>`;
+
+/**
+ * Both steps of a signed-in owner adding a passkey, on one address: a signature by an existing one, then the new one.
+ * The script shows the second step after the signature and keeps the permission in memory only. Each step waits for its
+ * click and never starts by itself.
+ */
+export function addPage(view: { defaultName: string }): string {
+  return page(
+    'Add a passkey',
+    `<h1>Add a passkey</h1>
+<section id="confirm">
+<p class="muted">First confirm with a passkey you already have. Then you create the new one.</p>
+<div class="actions"><button id="go" type="button" class="primary">Confirm with an existing passkey</button></div>
+</section>
+<section id="create" hidden>
+<p class="muted">Confirmed. Now create the new passkey: on this computer, on your phone or on a security key. You have 15 minutes.</p>
+${nameField(view.defaultName)}
+<div class="actions"><button id="create-go" type="button" class="primary">Create passkey</button></div>
+</section>
+<p id="status" class="muted" role="status"></p>`,
+    { mode: 'add', next: '/#/security' },
+  );
+}
+
+/** The page of a registration link: the first passkey or recovery. */
+export function registerPage(view: { token: string; defaultName: string }): string {
   return page(
     'Add a passkey',
     `<h1>Add a passkey</h1>
 <p class="muted">Tabula signs you in with passkeys: one on this computer, one on your phone, or a security key. This page works once, for 15 minutes.</p>
-<label for="name">Name of this passkey<input id="name" type="text" maxlength="60" value="${esc(view.defaultName)}"></label>
+${nameField(view.defaultName)}
 <div class="actions"><button id="go" type="button" class="primary">Create passkey</button></div>
 <p id="status" class="muted" role="status"></p>`,
-    { mode: 'register', token: view.token, next: view.next },
+    { mode: 'register', token: view.token, next: '/' },
   );
 }
 
@@ -92,6 +119,7 @@ export const PAGES_CSS = `:root{color-scheme:light dark;--fg:#1c1917;--muted:#57
 body{margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
 .card{width:min(560px,100%);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px;display:grid;gap:16px}
 h1{font-size:1.4rem;margin:0}h2{font-size:1rem;margin:0 0 4px}p{margin:0}form,section{display:grid;gap:12px}
+[hidden]{display:none}
 .muted{color:var(--muted)}.mono{font-family:ui-monospace,monospace;overflow-wrap:anywhere}
 .warn{border-left:3px solid var(--accent);padding-left:12px}.error{color:var(--danger)}
 label{display:grid;gap:4px;font-weight:600}.check{display:flex;gap:8px;align-items:center;font-weight:400}

@@ -320,10 +320,14 @@ function Editor({
   const remove = async () => {
     if (!base) return;
     if (!(await confirm({ title: 'Delete this report?', message: 'The report and all its files are deleted for good.', confirmLabel: 'Delete', danger: true }))) return;
-    await api.deleteReport(base.id);
-    guard.current = false;
-    invalidate('reports');
-    window.location.replace(back.href);
+    try {
+      await api.deleteReport(base.id);
+      guard.current = false;
+      invalidate('reports');
+      window.location.replace(back.href);
+    } catch (e) {
+      notify((e as Error).message, { tone: 'danger' });
+    }
   };
 
   const closed = base?.status === 'done';

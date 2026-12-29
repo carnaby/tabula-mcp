@@ -35,9 +35,9 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 401) {
-    // Reloading shows the sign-in screen, but it would throw typed text away, on iOS without even a question. The
-    // session cookie is shared, so signing in in another tab lets this page continue.
-    if (hasUnsavedChanges()) throw new ApiError(401, 'You are signed out. Sign in to Tabula in another tab, then try again here.');
+    // Reloading shows the sign-in screen, but it would throw typed text away, on iOS without even a question. Signing
+    // in in another tab lets this page continue where the session cookie is shared; an installed app may have its own.
+    if (hasUnsavedChanges()) throw new ApiError(401, 'You are signed out. Sign in to Tabula in another tab, then try again here. If that does not help, copy your text and reload this page.');
     window.location.reload();
     throw new ApiError(401, 'unauthorized');
   }

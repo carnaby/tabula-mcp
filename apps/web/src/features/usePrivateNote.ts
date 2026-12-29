@@ -83,20 +83,29 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
   /** A newer version: a page with nothing typed shows it; typed text stays, keeps its old rev and gets the warning. */
   const adopt = useCallback((latest: PrivateNote) => {
     const { draft } = ref.current;
-    if (draft && isDirty(draft) && normalizeNoteText(draft.text) !== normalizeNoteText(latest.body)) update({ note: latest, warning: 'changed' });
-    else update({ note: latest, draft: draft && startDraft(latest), warning: null });
+    // Also settles a save whose answer was lost: its text is now on screen, or the warning says what is wrong.
+    if (draft && isDirty(draft) && normalizeNoteText(draft.text) !== normalizeNoteText(latest.body)) update({ note: latest, warning: 'changed', error: '' });
+    else update({ note: latest, draft: draft && startDraft(latest), warning: null, error: '' });
   }, [update]);
 
-  const deletedElsewhere = useCallback(() => update(isDirty(ref.current.draft) ? { warning: 'deleted' } : { gone: true, draft: null }), [update]);
+  /**
+   * The note is gone with all its earlier versions, so the text in the editor may be its last copy, typed or not. It
+   * stays, and with an empty base all of it counts as unsaved: every way out asks first.
+   */
+  const deletedElsewhere = useCallback(() => {
+    const { draft } = ref.current;
+    update(draft ? { warning: 'deleted', draft: { ...draft, base: '' } } : { gone: true });
+  }, [update]);
 
   /** Shows the current version after a 409; false when it could not be loaded. */
   const reload = async (id: string): Promise<boolean> => {
+    if (!mounted.current) return false;
     try {
       adopt(await api.privateNote(id));
       return true;
     } catch (e) {
       if (isGone(e)) deletedElsewhere();
-      else notify(reason(e), { tone: 'danger' });
+      else if (mounted.current) notify(reason(e), { tone: 'danger' });
       return false;
     }
   };
@@ -107,8 +116,8 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
     const { note, busy } = ref.current;
     if (!note || busy || checking.current) return;
     checking.current = true;
-    /** False when something was saved, or is being saved, since the question was sent: that answer decides. */
-    const stillAsked = () => !ref.current.busy && ref.current.note?.id === note.id;
+    /** False when the person has left, or a save was started since the question was sent: that answer decides. */
+    const stillAsked = () => mounted.current && !ref.current.busy && ref.current.note?.id === note.id;
     try {
       const latest = await api.privateNote(note.id);
       if (!stillAsked() || latest.version <= ref.current.note!.version) return;
@@ -150,7 +159,7 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
       if (note.id !== routeId) leaveTo(href.privateNote(note.id));
     } catch (e) {
       if (hasStatus(e, 409)) update({ warning: 'changed' });
-      else if (isGone(e)) update({ warning: 'deleted' });
+      else if (isGone(e)) deletedElsewhere();
       else update({ error: `${failed}: ${reason(e)}` });
     } finally {
       update({ busy: null });
@@ -206,19 +215,22 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
   const edit = () => update({ draft: startDraft(ref.current.note), error: '' });
 
   const cancel = async () => {
-    if (
-      isDirty(ref.current.draft)
-      && !(await confirm({ title: 'Discard your edits?', message: 'What you typed was not saved.', confirmLabel: 'Discard', cancelLabel: 'Keep editing', danger: true }))
-    ) return;
-    const { note, warning, busy } = ref.current;
-    if (busy === 'text') return;
+    const asked = ref.current;
+    const question = asked.warning === 'deleted'
+      ? { title: 'Discard this text?', message: 'The note was deleted elsewhere, so this may be its last copy.' }
+      : { title: 'Discard your edits?', message: 'What you typed was not saved.' };
+    if (isDirty(asked.draft) && !(await confirm({ ...question, confirmLabel: 'Discard', cancelLabel: 'Keep editing', danger: true }))) return;
+    const { note, warning, busy, error } = ref.current;
+    // Deleted while the question was open: the answer was about the edits, not about the last copy.
+    if (busy === 'text' || (warning === 'deleted' && asked.warning !== 'deleted')) return;
     if (!note || warning === 'deleted') {
       update({ draft: startDraft(null) });
       leaveTo(href.privateNotes());
       return;
     }
     update({ draft: null, warning: null, error: '' });
-    if (warning) void check();
+    // After a failed save the server may have the text all the same, when only its answer was lost.
+    if (warning || error) void check();
   };
 
   // ---------- The rest of the note ----------
@@ -242,7 +254,7 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
     } catch (e) {
       if (hasStatus(e, 409)) {
         const shown = await reload(before.id);
-        notify(shown ? `${NOTHING_DONE} Its current version is shown now.` : NOTHING_DONE, { tone: 'danger' });
+        notify(shown && mounted.current ? `${NOTHING_DONE} Its current version is shown now.` : NOTHING_DONE, { tone: 'danger' });
       } else if (isGone(e)) deletedElsewhere();
       else notify(reason(e), { tone: 'danger' });
     } finally {
@@ -270,6 +282,10 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
       } catch (e) {
         if (!hasStatus(e, 409)) {
           notify(reason(e), { tone: 'danger' });
+          return;
+        }
+        if (!mounted.current) {
+          notify(NOTHING_DONE, { tone: 'danger' });
           return;
         }
         if (!(await reload(note.id)) || !mounted.current) return;

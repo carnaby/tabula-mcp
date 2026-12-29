@@ -108,8 +108,12 @@ export function Sidebar({
               // Ends the session on the server too.
               await api.logout();
             } catch (e) {
-              // 401: nothing left to end; the request has already reloaded into the sign-in screen.
-              if (e instanceof ApiError && e.status === 401) return;
+              // 401: nothing left to end, only the sign-in screen to show. With unsaved text the request did not reload
+              // by itself; here the person asked to leave, and the browser still asks about the text.
+              if (e instanceof ApiError && e.status === 401) {
+                window.location.reload();
+                return;
+              }
               // Otherwise the session may still be alive on the server: stay here and let the user retry.
               notify('Sign out failed — try again.', { tone: 'danger' });
               return;

@@ -11,6 +11,7 @@ Tabula (Latin for *writing tablet*) keeps exactly that. It is one small server w
 - **Project files** — a repository's untracked files (handoff state, private specs and plans), mirrored by a dependency-free `tabula` command. A session-start hook restores them in a fresh clone, `tabula push` at handoff saves them, and claude.ai reads them through MCP.
 - **Global rules** — the few rules that apply to every project. You write them in the UI; agents add one only when you explicitly ask.
 - **Thoughts** — a notebook of things worth keeping from chats: say *"save this to Tabula"* in claude.ai and it lands there.
+- **Private notes** — notes only for you, which no agent can reach through Tabula. Write them in the web UI, or let a notes app sync them.
 
 It is deliberately modest: no embeddings, no automatic memory, and no second copy of what git or the agent's own local memory already hold.
 
@@ -23,8 +24,9 @@ It is deliberately modest: no embeddings, no automatic memory, and no second cop
 | **Project file** | the `tabula` command, from the repository; agents without it (Claude Code on the web, claude.ai) with `write_file` | list, read, search; write and delete paths the project's `sync` patterns allow | UTF-8 text ≤ 1 MiB at a repository-relative path; the last 20 versions are kept; deleting is reversible |
 | **Global rule** | you; agents only on request | read; add or retire one on explicit request | `kind` (rule, gotcha, fact, decision) + one-line title + body ≤ 2 000 characters |
 | **Thought** | you, and agents on request | create, edit, append | Markdown ≤ 50 000 characters with tags; every change keeps the previous version (the last 50); an optional slug makes it a [playbook](#playbooks) |
+| **Private note** | you, in the web UI or in a notes app you connect | nothing: not even see that a note exists ([Private notes](#private-notes)) | Markdown; `body` and `extra` ≤ 1 MiB together; the last 20 earlier texts are kept; deleting is final |
 
-Project files and global rules feed the `recall` digest. Thoughts never do.
+Project files and global rules feed the `recall` digest. Thoughts and private notes never do.
 
 ### The `tabula` command
 
@@ -312,6 +314,62 @@ curl -s "https://tabula.example.com/app-api/v1/reports/$REPORT_ID/attachments" \
 
 **Stability.** Within `v1` fields are only added, never removed or renamed; an incompatible change becomes `v2` next to `v1`.
 
+### Private notes
+
+Notes only for you: shopping, a phone number, a draft. You write and read them in the web UI (*Private notes* in the sidebar), and no other app is needed. A notes app you connect can sync them too, over `/notes-api/v1`. Agents have no way to them in Tabula: no MCP tool reads or mentions them, the connections of the `tabula` command and other apps are refused, and they are in no digest, search, activity, count or `tabula:` reference (exactly what this covers, and what it cannot, is under [Security](#security)). What an agent should read belongs in Thoughts.
+
+A note is Markdown text whose first line with text is its title in the list. It can be pinned, archived and deleted; Tabula never archives one by itself. The last 20 earlier texts are kept and can be restored (pinning, archiving and renaming store no earlier text). Deleting removes the text, the name and all earlier texts at once and cannot be undone; only a tombstone without content stays, so that a connected app learns of it. Database backups keep a copy until they expire. Notes are shown with safe Markdown: images appear as links, typed HTML as text and task lists as `[ ]` and `[x]`, so opening a note makes the browser fetch nothing. When an app changed or deleted the note while you were typing, saving says so and your text stays in the editor. It is only there, though: unsaved text does not survive a closed tab.
+
+**Connecting an app.** Like the [App API](#app-api), with its own resource: the app reads `https://tabula.example.com/.well-known/oauth-protected-resource/notes-api`, registers itself and asks with PKCE for `resource=https://tabula.example.com/notes-api` and `scope=notes offline_access`; the consent page says *Private notes: read, change and delete your notes, nothing else*. A token for `/notes-api` opens nothing else, and no other token, Inbox token or web session opens `/notes-api`. Rename or revoke the connection under *Security*; revoking stops the sync and leaves the notes in Tabula.
+
+| Call | Body | Answer |
+|---|---|---|
+| `GET /notes-api/v1/notes` | – | `200 { "items": [{ "id", "name", "changed_at", "pinned", "archived", "deleted", "version", "rev" }] }`: every note and every tombstone, always the whole list, without `body`, `extra` and `created` |
+| `GET /notes-api/v1/notes/:id` | – | `200 { "id", "name", "body", "extra", "created", "changed_at", "pinned", "archived", "version", "rev" }` |
+| `PUT /notes-api/v1/notes/:id` | `name`, `body`, `extra`, `changed_at`, `pinned`, `archived`, `base_rev`; optional `created` (left out means `null`) and `id` (must equal the one in the address) | `200 { "version", "rev" }`, for a new note too |
+| `DELETE /notes-api/v1/notes/:id?base_rev=…` | – | `200 { "version", "rev" }` of the tombstone |
+
+| Field | |
+|---|---|
+| `id` | a UUID the app chooses for a new note; answers write it in lower case |
+| `name` | 1 to 200 characters, fit for a file name: no `/`, `\`, `:` or control characters, no dot at the start; it need not be unique |
+| `body` | the text, stored and returned byte for byte (the web UI saves with LF line endings and without blank space around the text, once you edit it there) |
+| `extra` | one string for whatever else the app keeps with a note, e.g. lines of metadata; `""` for none. Tabula returns it unchanged and never shows it. `body` and `extra` together have at most 1 MiB (1 048 576 bytes of UTF-8) |
+| `created` | a string or `null`: at most 64 characters on one line, stored as it is and never read as a date |
+| `changed_at` | whole milliseconds since 1970, set by whoever changes the note |
+| `pinned`, `archived` | `true` or `false` |
+| `version`, `rev` | set by the server: `version` starts at 1 and grows by one with every stored change, `rev` is a new opaque value each time |
+
+A tombstone in the list has `"deleted": true`, `name` and `changed_at` `null`, `pinned` and `archived` `false`. It is final: its `id` can never be used again. Unknown fields in a body are refused, U+0000 and invalid Unicode in any text too.
+
+**Writing.** `base_rev` is the `rev` your change was made from, `null` for a new note. When the server has another one by now, nothing is changed and the answer is `409` with the current `version` and `rev`. After a lost answer simply send the same request again: a `PUT` with the content the server already has (`name`, `body`, `extra`, `created`, `pinned` and `archived`) succeeds whatever its `base_rev` and stores nothing, and so does a `DELETE` of a deleted note. A different `changed_at` alone is no change either: the server keeps its own.
+
+```bash
+TOKEN=...   # an access token issued for https://tabula.example.com/notes-api
+NOTES=https://tabula.example.com/notes-api/v1/notes
+ID=5b0f7c1e-3d5a-4c8e-9a57-0c6f2f3b8d11
+
+curl -s "$NOTES" -H "Authorization: Bearer $TOKEN"
+curl -s -X PUT "$NOTES/$ID" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"2026-12-29-091205-shopping","body":"Shopping\n\n- milk","extra":"","changed_at":1798531925000,"pinned":false,"archived":false,"base_rev":null}'
+```
+
+**Errors** are `{ "error", "message" }`. Go by the HTTP status: some refusals come from the web framework before the notes are involved, and their `error` is only a general one.
+
+| Status | When |
+|---|---|
+| 400 | a missing, unknown or invalid field, a name or text that breaks a rule above, invalid or empty JSON, a `PUT` to an `id` that is not a UUID, a `DELETE` without `base_rev`; a broken percent escape in the address (answered before the token is checked) |
+| 401 | no token, or not a live token for `/notes-api`; `WWW-Authenticate` points to the metadata, with `error="invalid_token"` when a token was sent (refresh it) |
+| 404 | no such note, also for a `PUT` or `DELETE` with a `base_rev` on an `id` the server never had; or no such endpoint |
+| 409 | `base_rev` is not the current `rev`; the answer adds `version` and `rev` |
+| 410 | the note was deleted (`GET` and `PUT`) |
+| 413 | `body` and `extra` are over 1 MiB, or the whole request is over 8 MiB (the connection is then closed) |
+| 414 | `PUT` or `DELETE` with an `id` over 100 characters (answered before the token is checked) |
+| 415 | a body that is not `application/json` |
+| 500 | an unexpected error, without details |
+
+**After restoring the database from a backup**, disconnect the notes app and connect it again: the restored server no longer knows the versions, notes and tombstones made since the backup, so what the app remembers of its last sync does not hold any more.
+
 ### MCP tools
 
 | Tool | What it does |
@@ -381,8 +439,9 @@ A playbook is a Thought with a slug: a procedure or a solution you want to call 
 A responsive React app with its own small UI kit (`apps/web/src/ui`), light and dark themes, and an installable icon for the home screen.
 
 - **Home** — the start page (`#/`; Thoughts stay at `#/thoughts`). *Waiting for you* lists, oldest first, new reports (a recording shows whether its transcript is done, waiting or running), triaged reports waiting to be fixed or closed, failed transcriptions and document readings and Inbox messages waiting for you, with *Open* and, where it applies, *Copy for Claude*, *Mark done* (the same confirmation as in the report) or *Try again*. *Copy for Claude* copies your own text with `{ref}` replaced by the report's reference — `Process report {ref}.` by default; the gear next to the heading changes it, and the server keeps it for every device. *Recent activity* is a timeline by day of pushed and edited files (one row per push, opening into its files), new and changed reports, transcripts and thoughts, with who did it and the reference; the last 48 hours, at most 25 rows at a time (*Show more* for older ones), with a filter. *Warnings* appear only when a project's recall had to be trimmed to fit 3 000 tokens (*State is cut off* when the state itself was cut), a project file is over half the 1 MB limit, or recordings and documents have waited for the Fornax worker for more than a day (*N files wait for the Fornax worker*). A *Recall trimmed* warning has *Copy*: it copies instructions that make Claude move finished milestones and history from the project's state files to an archive file next to them (nothing is deleted; gotchas and rules stay), with the project filled in; the gear next to *Warnings* changes the text. *Projects* lists the projects by last activity with their files, open reports and a bar per day for the last 14 days of changes. The page refreshes every minute and when you come back to the window.
-- **Sidebar** — *Home*, *Notebook* (Thoughts and Reports with the number of open reports), *For agents* (Global), and the projects with their file counts, the most recently active first (files and reports count). The logo leads to Home. On phones it is a drawer. Next to the logo (on phones in the top bar) a dot shows the Fornax worker: green *Worker* when it is online (*Working* while it works, *Working · N waiting* when more files wait), orange *Worker offline · N waiting* when files wait for it, grey *Worker offline*, grey *Fornax unreachable* when Tabula cannot ask; a click shows how many files wait, run and failed, with a link to Fornax. Without `TABULA_FORNAX_URL` and `TABULA_FORNAX_TOKEN` it is not shown. The status is cached for 30 seconds.
+- **Sidebar** — *Home*, *Notebook* (Thoughts, Private notes, and Reports with the number of open reports), *For agents* (Global), and the projects with their file counts, the most recently active first (files and reports count). The logo leads to Home. On phones it is a drawer. Next to the logo (on phones in the top bar) a dot shows the Fornax worker: green *Worker* when it is online (*Working* while it works, *Working · N waiting* when more files wait), orange *Worker offline · N waiting* when files wait for it, grey *Worker offline*, grey *Fornax unreachable* when Tabula cannot ask; a click shows how many files wait, run and failed, with a link to Fornax. Without `TABULA_FORNAX_URL` and `TABULA_FORNAX_TOKEN` it is not shown. The status is cached for 30 seconds.
 - **Thoughts** — card grids with search, tag chips, sort and pinning; a Markdown editor with Write / Split / Preview and Ctrl/⌘ S. They also keep a version history and warn when an agent changed the text while you were typing. On Thoughts, *Tidy with Claude* copies instructions that make Claude propose how to merge, split and de-duplicate thoughts (only the selected tag when one is chosen), wait for your OK, write the new thoughts with their sources and archive the originals; the gear next to it changes the text. The *Playbooks* filter next to the tags shows only thoughts with a slug; a thought's editor has a *Slug* field (saved on its own, without a new version), and a playbook's card and editor copy `tabula:<slug>`.
+- **Private notes** — a list with *Active* and *Archived*, pinned notes first, and a search only on this page, in active and archived notes (*Search everything* never finds them); a note with *Pin*, *Archive*, *Delete* and *Edit*, the same Markdown editor and a version history under its time (see [Private notes](#private-notes)).
 - **Global** — the rules table (kind, author, status, prefix search; edit, retire, supersede) and the recall preview.
 - **Project** — **State** (the state files rendered as Markdown), **Files** (list, preview, the last 20 versions with restore, delete and restore), **Recall preview** (the exact digest with a budget meter; a project with several agents has a selector), **Agents** (the roles switch, the agents of the project with their knowledge and state files, and *Add agent*) and **Setup** (the CLAUDE.md section, a `.tabula.json`, the install commands and the hook).
 - **Reports** — bugs captured on the phone while testing, and recordings of meetings, answers and conversations. No field is required: *Title*, *Description* and *Project* ("No project" is the first choice) can be filled in now or later; an empty title becomes the description's first line, or `Report <date and time>` (the browser's local time; a report Claude creates without a title gets the server's time zone, `TZ`). Add photos, screen recordings (from the gallery, or *Record screen* on a desktop) and voice notes; uploads start at once and show their progress. *Document* adds PDF, Office (DOCX, XLSX, PPTX), ODT, text and Markdown files; they are listed with their size and a download link and never open in the page. PDF and Office files are read by Fornax and text and Markdown files at once; each shows the state of its text and *Show text* (the exact text, never rendered), and agents read it with `get_report` and `get_document`. While a video is paused, *Save frame* keeps that moment as a picture; select a saved frame to play from there, add a note ("what the video doesn't say") or delete it. The transcript follows playback. An agent writes the **triage** (for a bug the cause and tasks, for a recording a summary, decisions and tasks) into the report; it shows up when you come back to the window. The list filters by *All projects / No project / <project>*, and each project has a *Reports* tab. *Keep media* keeps a report's video, audio and documents after it is closed (off by default; turning it off once the grace period is over deletes them within 15 minutes). Videos and voice notes get a transcript with clickable times once Fornax has transcribed them (see [Transcription with Fornax](#transcription-with-fornax)). Hover a line (on a phone, tap its text) and click the pencil to correct it: Enter saves, Esc cancels, and with several speakers you can also change who speaks. A corrected line shows a small pencil (*Edited by you* / *Edited by Claude*; Claude's also has a dashed underline), and *Restore original* brings back the transcribed text; Claude never changes a line you edited. With speaker recognition each change of speaker shows a coloured label (`S1`, or the name); click it to name the speaker, with the names used before in the report and the project as suggestions. A name Claude gave has a dashed outline and *suggested by Claude* until you confirm it. *⋯ → Transcribe again* sends an open report's recording to Fornax once more (the names and the corrected lines are replaced, since a new run may number the speakers differently).
@@ -406,7 +465,7 @@ flowchart LR
   T --> PG[(Postgres 17 + full-text search)]
 ```
 
-One Node.js process serves everything: the MCP endpoint (`/mcp`), the REST API for the UI and the CLI (`/api`), the CLI download (`/cli/tabula.mjs`, `/cli/version`), the static UI build and `/healthz`, the OAuth authorization server and the passkey pages (`/.well-known/*`, `/oauth/*`, `/signin`, `/passkey/*`, `/auth/*`).
+One Node.js process serves everything: the MCP endpoint (`/mcp`), the REST API for the UI and the CLI (`/api`), the APIs for apps (`/app-api`, `/inbox-api`, `/notes-api`), the CLI download (`/cli/tabula.mjs`, `/cli/version`), the static UI build and `/healthz`, the OAuth authorization server and the passkey pages (`/.well-known/*`, `/oauth/*`, `/signin`, `/passkey/*`, `/auth/*`).
 
 - **Node 22, TypeScript, Fastify 5.** Domain logic (including project files with optimistic locking) lives in `apps/server/src/domain` and is shared by the MCP tools and the REST API; `apps/server/src/agent` adds the rules that apply only to agents (source tagging, read-only human records).
 - **MCP TypeScript SDK v2**, Streamable HTTP in **stateless** mode: every request gets a fresh server instance, so the process holds no session state and restarts are invisible to clients.
@@ -515,7 +574,7 @@ pnpm dev:web                # only the UI; proxies /api, /mcp and the sign-in pa
 
 Nx passes the root `.env` to every task (dev, build, test) and expands `$` in its values; the tests do not depend on it.
 
-Passkeys need `TABULA_PUBLIC_URL` to be the address in the browser's address bar: `http://localhost:<PORT>` when the server serves the built UI, or the Vite address (e.g. `http://localhost:5173`) with `pnpm dev`, whose proxy passes the sign-in pages through. The same holds for every change the signed-in UI makes: the server accepts it only from that origin, so with the wrong address sign-in fails and saving is refused. Chrome DevTools → *WebAuthn* gives a virtual authenticator. `pnpm --filter @tabula/server test:browser` runs the headless-browser test (Chrome and `pnpm build` needed; not part of `pnpm test`).
+Passkeys need `TABULA_PUBLIC_URL` to be the address in the browser's address bar: `http://localhost:<PORT>` when the server serves the built UI, or the Vite address (e.g. `http://localhost:5173`) with `pnpm dev`, whose proxy passes the sign-in pages through. The same holds for every change the signed-in UI makes: the server accepts it only from that origin, so with the wrong address sign-in fails and saving is refused. Chrome DevTools → *WebAuthn* gives a virtual authenticator. `pnpm --filter @tabula/server test:browser` runs the headless-browser tests (Chrome and `pnpm build` needed; not part of `pnpm test`).
 
 A `502 Bad Gateway` on `/api` in the browser means the server isn't running — usually because the database isn't. After changing `packages/shared`, restart `pnpm dev` (the server and the UI use its build).
 
@@ -551,20 +610,21 @@ apps/
   web/            @tabula/web: React UI (src/ui is the UI kit)
   cli/            @tabula/cli: the tabula command (one dependency-free file, served at /cli/tabula.mjs; the server reuses its glob matcher), unit tests
 packages/
-  shared/         @tabula/shared: pure helpers the server and the UI share (references, grouping files by folder, report titles), built to dist/
+  shared/         @tabula/shared: pure helpers the server and the UI share (references, grouping files by folder, report titles, names and titles of private notes), built to dist/
 deploy/           example production stack and backup script
 ```
 
 ## Security
 
-- **Never store secrets in Tabula** — not in a rule, a thought or a synced file. The tool descriptions say so, and it is the reason one owner's account is acceptable for a personal deployment.
+- **Never store secrets in Tabula** — not in a rule, a thought, a private note or a synced file. The tool descriptions say so, and it is the reason one owner's account is acceptable for a personal deployment.
 - **Synced files are the most likely way a secret reaches Tabula.** A `sync` pattern uploads every untracked file it matches, and untracked files are exactly where local credentials live. `.env` and `.env.*` (in any folder and any letter case) are always refused, but nothing else is guessed: keep the patterns explicit (`docs/**`, not `**`), run `tabula status` before the first `tabula push`, and treat a secret that was uploaded by mistake as leaked: `tabula rm` only hides the file (it and its previous versions stay in the database, restorable in the UI), so rotate the secret.
 - **You sign in with passkeys** (WebAuthn, user verification required); there is no password. The first passkey and recovery go through a one-time link (15 minutes) that only the server prints. The last passkey cannot be deleted.
 - **The web UI holds no token a script can read.** A session lives in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` on https) for 30 days of use; every change it makes must come from Tabula's own origin. Approving an app, issuing an Inbox token and deleting a passkey need a passkey check from the last 5 minutes; adding a passkey and approving a request each need their own signature by an existing passkey, so neither a stolen cookie nor a script in the signed-in page can add a passkey by itself. The permission to add one works only in the browser session that signed for it, once, for 15 minutes; it is never part of an address, and signing out ends it.
-- **Every app has its own revocable connection** (OAuth 2.1: dynamic registration, PKCE S256, consent in the browser). Access tokens last an hour and open only the resource they were issued for (`/mcp`, `/api` or `/app-api`); refresh tokens last 30 days and rotate on every use, and a reused one ends the whole connection (within 10 seconds of its rotation it is only refused, since that is a retry after a lost response). Tokens, codes, cookies and links are stored only as SHA-256 hashes and never logged (except the first-passkey link at startup). Registration, token requests and failed passkey checks are limited per address.
+- **Every app has its own revocable connection** (OAuth 2.1: dynamic registration, PKCE S256, consent in the browser). Access tokens last an hour and open only the resource they were issued for (`/mcp`, `/api`, `/app-api` or `/notes-api`); refresh tokens last 30 days and rotate on every use, and a reused one ends the whole connection (within 10 seconds of its rotation it is only refused, since that is a retry after a lost response). Tokens, codes, cookies and links are stored only as SHA-256 hashes and never logged (except the first-passkey link at startup). Registration, token requests and failed passkey checks are limited per address.
 - **Who wrote what:** the connection name is verified by its token; the model name is what the model says it is and is shown as such.
 - **Inbox tokens** are separate from the app connections: each is bound to one project, stored only as a SHA-256 hash and accepted only by `/inbox-api/v1`, where it reads that project's messages, replies and sets `in_progress` or `waiting`; it can never set `approved`. Only the web session creates, lists or revokes them; an OAuth connection cannot, so a revoked connection cannot leave a token behind.
 - **The App API** (`/app-api/v1`) accepts only access tokens issued for `/app-api` and never edits existing records; it only adds new ones (a message, thought or report), including files to an open report it names. Besides the project list it reads only the headers of Inbox messages (never their text), and only with the scope `inbox:read` that you approve when connecting. Each token's own scope decides: a token refreshed with a narrower scope cannot read them, but a later refresh without `scope` gets the connection's full scope back, so only revoking the connection under *Security*, or connecting the app again without `inbox:read`, takes the permission away. What it writes carries the connection name; tokens, request bodies, message titles, file contents and `Idempotency-Key` values are never logged.
+- **Agents have no access to private notes through Tabula.** Only your signed-in browser session and a notes app you connected to `/notes-api` reach them. No MCP tool, tool description or server instruction knows them; no token for `/mcp`, `/api` or `/app-api` and no Inbox token opens `/notes-api`, and under `/api/private-notes`, which serves the web UI, the `tabula` command's token gets the same `403` whether a note exists or not; `recall`, search, activity, Home and `tabula:` references leave them out, even as a number. Their texts, names and search words are never logged, and the server's request log hides their ids. **What this does not cover:** the files a connected notes app keeps on your computers, which any agent running there under your account can read; an agent that drives your signed-in browser, which sees what you see; an app you approve for *Private notes* on the consent page, whatever it is; and whoever runs the server or can read its database or backups. The text is not encrypted.
 - Unexpected errors are logged on the server and returned to clients as a generic message, without internals.
 - **Agents write project files only over `write_file` and `delete_file`**, only at paths matching the `sync` patterns the CLI last sent for that project, and never blind: an existing file needs the hash of the version the agent read. Every version keeps its writer's label and the last 20 versions can be restored in the UI.
 - The `tabula` command never uploads `.env` or `.env.*` files and the server refuses them too; paths are validated on both sides (relative, no `..`, no `.git`), and paths that differ only in letter case are never synced, so one cannot overwrite the other on Windows or macOS.

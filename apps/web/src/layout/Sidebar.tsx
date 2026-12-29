@@ -3,7 +3,7 @@ import { api, ApiError } from '../api';
 import { WorkerIndicator } from '../features/reports/WorkerIndicator';
 import { useQuery } from '../hooks/data';
 import { promptInstall, useCanInstall } from '../pwa';
-import { href, type Route, sectionOf } from '../router';
+import { hasUnsavedChanges, href, type Route, sectionOf } from '../router';
 import type { Project, WorkerStatus } from '../types';
 import { Button, Icon, type IconName, IconButton, Input, Kbd, Logo, Segmented, useConfirm, useTheme, useToast } from '../ui';
 
@@ -102,7 +102,9 @@ export function Sidebar({
           icon="logOut"
           label="Sign out"
           onClick={async () => {
-            const message = 'This browser signs out of Tabula. You sign in again with your passkey.';
+            // Said here because iOS asks nothing when the page reloads.
+            const lost = hasUnsavedChanges() ? ' Your unsaved text will be lost.' : '';
+            const message = `This browser signs out of Tabula. You sign in again with your passkey.${lost}`;
             if (!(await confirm({ title: 'Sign out?', message, confirmLabel: 'Sign out' }))) return;
             try {
               // Ends the session on the server too.

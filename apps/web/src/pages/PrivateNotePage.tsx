@@ -54,7 +54,12 @@ function OpenNote({ initial, id }: { initial: PrivateNote | null; id: string }) 
   const busy = !!n.busy;
   useSaveShortcut(() => void n.save(), editing);
   useEffect(() => {
-    if (editing) document.getElementById('private-note-text')?.focus();
+    const area = editing && (document.getElementById('private-note-text') as HTMLTextAreaElement | null);
+    if (!area) return;
+    // At the end of the text, where one goes on writing; the browser scrolls the page to the cursor it focuses.
+    area.setSelectionRange(area.value.length, area.value.length);
+    area.focus();
+    area.scrollTop = area.scrollHeight;
   }, [editing]);
 
   if (n.gone) return <NotFound />;
@@ -113,7 +118,9 @@ function OpenNote({ initial, id }: { initial: PrivateNote | null; id: string }) 
       {n.error && <Alert tone="danger">{n.error}</Alert>}
       {editing && warning === 'changed' && (
         <Alert tone="warn">
-          <span>Not saved: this note was changed elsewhere while you were editing.</span>
+          <span>
+            Not saved: this note was changed elsewhere while you were editing. If you keep yours, their text stays in the version history.
+          </span>
           <div className="t-row">
             <Button size="sm" disabled={busy} onClick={() => void n.loadTheirs()}>Load their version</Button>
             <Button size="sm" variant="primary" disabled={busy} onClick={() => void n.keepMine()}>Keep mine and save</Button>
@@ -153,7 +160,8 @@ function OpenNote({ initial, id }: { initial: PrivateNote | null; id: string }) 
           note={note}
           open={history}
           onClose={() => setHistory(false)}
-          onRestore={(r) => n.change((x, now) => editNote(x, { body: r.body, extra: r.extra }, now), `Restored v${r.version}`)}
+          // Only the text: what a connected app keeps with the note (extra) is not shown here, so it stays as it is now.
+          onRestore={(r) => n.change((x, now) => editNote(x, { body: r.body }, now), `Restored v${r.version}`)}
         />
       )}
     </main>

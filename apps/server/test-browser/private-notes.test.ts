@@ -127,6 +127,11 @@ const loseAnswer = (method: string) =>
   rules.push({
     stage: 'answer', matches: (m) => m === method, act: (requestId) => void cdp.send('Fetch.failRequest', { requestId, errorReason: 'ConnectionReset' }),
   });
+/** The server never gets the request. */
+const loseRequest = (method: string) =>
+  rules.push({
+    stage: 'request', matches: (m) => m === method, act: (requestId) => void cdp.send('Fetch.failRequest', { requestId, errorReason: 'ConnectionReset' }),
+  });
 /** Holds the first such request before the server gets it, or its answer: `held` once it is there, release() lets it go on. */
 function hold(method: string, stage: Rule['stage'] = 'request') {
   let arrived: (requestId: string) => void = () => {};
@@ -376,16 +381,19 @@ describe('when the answer to a save is lost', () => {
     const id = await theApp.create();
     await open(id);
     await edit('Saved after all');
+    await eventually(unsavedDot).toBe(true);
     loseAnswer('PUT');
     await click('Save');
     await eventually(errors).toContain('Not saved: ');
     await focusAndCheck(id);
     expect(await errors()).toBe('');
     expect(await warnings()).toBe('');
-    expect(await typed()).toBe('Saved after all');
+    // The person's own text is no change from elsewhere: the page is as after a save.
+    expect(await toasts()).toEqual(['Saved']);
+    expect(await shown()).toBe('Saved after all');
     expect(await unsavedDot()).toBe(false);
 
-    await write('And once more');
+    await edit('And once more');
     loseAnswer('PUT');
     await click('Save');
     await eventually(errors).toContain('Not saved: ');
@@ -398,6 +406,61 @@ describe('when the answer to a save is lost', () => {
 });
 
 describe('a note deleted elsewhere while its text is open', () => {
+  /** An edited note the app has deleted, as the page knows after a refused save. */
+  async function lastCopy(text: string): Promise<string> {
+    const id = await theApp.create({ extra: 'tags: [home]', pinned: true });
+    await open(id);
+    await edit(text);
+    await theApp.remove(id);
+    await click('Save');
+    await eventually(warnings).toContain(DELETED);
+    return id;
+  }
+  /** Presses a button that saves and waits until that save has failed. */
+  async function failedSave(name: string) {
+    const before = puts();
+    await click(name);
+    await eventually(puts).toBe(before + 1);
+    await eventually(() => button('Save as a new note')).toBe('enabled');
+    expect(await errors()).toContain('Not saved: ');
+  }
+
+  it.each(['Save', 'Save as a new note'])('stays the last copy until the new note is saved, which "%s" then does once', async (retry) => {
+    const id = await lastCopy('My last words');
+    loseRequest('PUT');
+    await failedSave('Save as a new note');
+    expect(await warnings()).toContain(DELETED);
+    await write('');
+    await expectLeavingAsks('');
+    await expectCancelAsks('Discard this text?', '');
+    await write('My last words');
+    loseAnswer('PUT');
+    await failedSave(retry);
+    await click(retry);
+    await eventually(shown).toBe('My last words');
+    expect(await liveNotes()).toMatchObject([{ body: 'My last words', extra: 'tags: [home]', pinned: true, version: 1 }]);
+    const written = sent.filter((r) => r.method === 'PUT').map((r) => r.url.split('/').pop());
+    expect(written).toEqual([id, written[1], written[1], written[1]]);
+  });
+
+  it('gets one more id when the new note is deleted too before its answer arrives', async () => {
+    const id = await lastCopy('My last words');
+    loseAnswer('PUT');
+    await failedSave('Save as a new note');
+    const [copy] = await liveNotes();
+    await theApp.remove(copy!.id);
+    await click('Save');
+    await eventually(errors).toBe('');
+    await eventually(() => button('Save as a new note')).toBe('enabled');
+    expect(await warnings()).toContain(DELETED);
+    expect(await button('Save')).toBe('disabled');
+    await click('Save as a new note');
+    await eventually(shown).toBe('My last words');
+    const live = await liveNotes();
+    expect(live).toMatchObject([{ body: 'My last words', extra: 'tags: [home]', pinned: true }]);
+    expect([id, copy!.id]).not.toContain(live[0]!.id);
+  });
+
   it('continues as a new note, one only even when that answer is lost', async () => {
     const id = await theApp.create({ extra: 'tags: [home]', pinned: true });
     await open(id);
@@ -467,9 +530,7 @@ describe('a note deleted elsewhere while its text is open', () => {
     const id = await theApp.create();
     await open(id);
     await edit('Changed');
-    rules.push({
-      stage: 'request', matches: (m) => m === 'PUT', act: (requestId) => void cdp.send('Fetch.failRequest', { requestId, errorReason: 'ConnectionReset' }),
-    });
+    loseRequest('PUT');
     await click('Save');
     await eventually(errors).toContain('Not saved: ');
     await theApp.remove(id);
@@ -486,7 +547,7 @@ describe('a note changed elsewhere while it is edited', () => {
     await edit('Mine');
     await theApp.change(id, { body: 'Theirs' });
     await click('Save');
-    await eventually(warnings).toContain(CHANGED);
+    await eventually(warnings).toContain(`${CHANGED} If you keep yours, their text stays in the version history.`);
     await click('Load their version');
     await eventually(dialogText).toContain('Your unsaved text will be lost.');
     await answer('Cancel');
@@ -616,6 +677,45 @@ describe('while a request is on its way', () => {
   });
 });
 
+describe('a save that fails after the person has left the page says so', () => {
+  type Held = ReturnType<typeof hold>;
+  const cases: [string, string, (id: string, save: Held) => Promise<unknown>][] = [
+    ['changed elsewhere', 'it was changed elsewhere', async (id, save) => {
+      await theApp.change(id, { body: 'Theirs' });
+      await save.release();
+    }],
+    ['deleted elsewhere', 'it was deleted elsewhere', async (id, save) => {
+      await theApp.remove(id);
+      await save.release();
+    }],
+    ['signed out', 'you are signed out', async (_, save) => {
+      await db.delete(uiSessions);
+      await save.release();
+    }],
+    ['too long', 'a note can have at most 1 MiB of text', async (_, save) =>
+      cdp.send('Fetch.fulfillRequest', { requestId: await save.held, responseCode: 413, body: btoa('{"error":"too_large","message":"too long"}') })],
+    ['no network', 'Failed to fetch', async (_, save) =>
+      cdp.send('Fetch.failRequest', { requestId: await save.held, errorReason: 'ConnectionReset' })],
+  ];
+  it.each(cases)('%s', async (_, why, fail) => {
+    const id = await theApp.create();
+    await open(id);
+    await edit('Mine');
+    const save = hold('PUT');
+    await click('Save');
+    await save.held;
+    await go('#/thoughts');
+    await eventually(heading).toBe('Thoughts');
+    expect(asked).toEqual(['confirm']);
+    // The requests of the new page are done, so only the save is left to fail.
+    await page.waitForNetworkIdle({ concurrency: 1, idleTime: 300 });
+    await fail(id, save);
+    await eventually(toasts).toEqual([`The note was not saved: ${why}`]);
+    expect(await heading()).toBe('Thoughts');
+    expect((await theApp.list()).filter((n) => !n.deleted).length).toBeLessThanOrEqual(1);
+  });
+});
+
 describe('signed out with unsaved text', () => {
   it('nothing reloads the page, and a new session saves the text', async () => {
     const id = await theApp.create();
@@ -648,9 +748,15 @@ describe('signed out with unsaved text', () => {
 
   it('Sign out asks about the text and shows the sign-in screen', async () => {
     await open(await theApp.create());
+    await click('Sign out');
+    await eventually(dialogText).toContain('You sign in again with your passkey.');
+    expect(await dialogText()).not.toContain('unsaved');
+    await answer('Cancel');
+    await eventually(dialogText).toBe('');
     await edit('Given up');
     await db.delete(uiSessions);
     await click('Sign out');
+    await eventually(dialogText).toContain('Your unsaved text will be lost.');
     await answer('Sign out');
     await eventually(() => texts('h1')).toEqual(['Sign in to Tabula']);
     expect(asked).toEqual(['beforeunload']);
@@ -672,6 +778,18 @@ describe('deleting and restoring a version of a note changed elsewhere', () => {
     expect(await liveNotes()).toEqual([]);
   });
 
+  it('says that nothing was deleted when the new version cannot be loaded', async () => {
+    const id = await theApp.create();
+    await open(id);
+    await theApp.change(id, { body: 'Theirs' });
+    await click('Delete');
+    loseRequest('GET');
+    await answer('Delete');
+    await eventually(toasts).toEqual([expect.any(String), NOTHING_DONE]);
+    expect(await shown()).toBe('Original text');
+    expect((await theApp.read(id)).body).toBe('Theirs');
+  });
+
   it('says that nothing was deleted also to a person who has left', async () => {
     const id = await theApp.create();
     await open(id);
@@ -685,6 +803,33 @@ describe('deleting and restoring a version of a note changed elsewhere', () => {
     await reload.release();
     await eventually(toasts).toEqual([NOTHING_DONE]);
     expect((await theApp.read(id)).body).toBe('Theirs');
+  });
+
+  it('restores the text and leaves what the app keeps with the note', async () => {
+    const SAME = 'Same text as the next version';
+    const id = await theApp.create({ body: 'First', extra: 'a' });
+    await theApp.change(id, { extra: 'b' });
+    await theApp.change(id, { body: 'Second' });
+    await theApp.change(id, { extra: 'c' });
+    await open(id, 'Second');
+    await page.click('[aria-label^="Last edited"]');
+    await click('Version history');
+    await eventually(() => texts('button.revision strong')).toEqual(['v3', 'v2', 'v1']);
+    const select = async (n: number, text: string) => {
+      await page.locator(`button.revision:nth-of-type(${n})`).click();
+      await eventually(() => texts('dialog[open] .private-note')).toEqual([expect.stringContaining(text)]);
+    };
+    // v3 differs from the current version, and v1 from v2, only in what the app keeps.
+    await select(1, 'Second');
+    await eventually(dialogText).toContain(SAME);
+    await select(2, 'First');
+    await roundTrip();
+    expect(await dialogText()).not.toContain(SAME);
+    await select(3, 'First');
+    await eventually(dialogText).toContain(SAME);
+    await answer('Restore this version');
+    await eventually(shown).toBe('First');
+    expect(await theApp.read(id)).toMatchObject({ body: 'First', extra: 'c', version: 5 });
   });
 
   it('restores nothing over the new version', async () => {
@@ -705,6 +850,37 @@ describe('deleting and restoring a version of a note changed elsewhere', () => {
 });
 
 describe('the text of a note', () => {
+  it.each([1280, 390])('is edited from its end, which is on screen at a width of %i px', async (width) => {
+    await page.setViewport({ width, height: 844 });
+    const body = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n');
+    const id = await theApp.create({ body });
+    await open(id, 'line 200');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await edit();
+    await roundTrip();
+    const cursor = await page.$eval(EDITOR, (el) => {
+      const area = el as HTMLTextAreaElement;
+      const style = getComputedStyle(area);
+      const line = parseFloat(style.lineHeight);
+      // No line wraps, so the last one ends 200 lines below the start of the text.
+      const bottom = area.getBoundingClientRect().top + area.clientTop + parseFloat(style.paddingTop) + 200 * line - area.scrollTop;
+      return { focused: document.activeElement === area, at: [area.selectionStart, area.selectionEnd], top: bottom - line, bottom, height: innerHeight };
+    });
+    expect(cursor).toMatchObject({ focused: true, at: [body.length, body.length] });
+    expect(cursor.top).toBeGreaterThan(0);
+    expect(cursor.bottom).toBeLessThanOrEqual(cursor.height);
+  });
+
+  it('that did not change elsewhere stays open when the app pins the note', async () => {
+    const id = await theApp.create();
+    await open(id);
+    await edit();
+    await theApp.change(id, { pinned: true });
+    await focusAndCheck(id);
+    expect(await toasts()).toEqual([expect.stringContaining('its current version is shown now')]);
+    expect(await typed()).toBe('Original text');
+  });
+
   it('from another system is unchanged until it is edited, and pinning keeps every byte', async () => {
     const body = '  First line  \r\nSecond line  \r\n\r\n';
     const id = await theApp.create({ body });

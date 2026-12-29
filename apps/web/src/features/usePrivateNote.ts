@@ -13,8 +13,8 @@ type Draft = {
   base: string | null;
   rev: string | null;
 };
-/** A new note on its way to the server. */
-type Attempt = { id: string; fields: NoteFields };
+/** A new note on its way to the server; gone when it got there and was deleted, so that its id is used up. */
+type Attempt = { id: string; fields: NoteFields; gone?: boolean };
 type State = {
   /** The last version this page knows; null for a new note. */
   note: PrivateNote | null;
@@ -40,13 +40,19 @@ const hasStatus = (e: unknown, ...statuses: number[]) => e instanceof ApiError &
 /** 410 is a deleted note, 404 one the server does not know: to the person both mean that it is not there. */
 export const isGone = (e: unknown) => hasStatus(e, 404, 410);
 const reason = (e: unknown) => (hasStatus(e, 413) ? 'a note can have at most 1 MiB of text' : (e as Error).message);
+/** The same for a person who has left the page, where nothing can be done about it any more. */
+const reasonAfterLeaving = (e: unknown) => {
+  if (hasStatus(e, 409)) return 'it was changed elsewhere';
+  if (isGone(e)) return 'it was deleted elsewhere';
+  return hasStatus(e, 401) ? 'you are signed out' : reason(e);
+};
 
 const startDraft = (note: PrivateNote | null): Draft => ({ text: note?.body ?? '', base: note?.body ?? '', rev: note?.rev ?? null });
 /** Compared as it would be saved, so opening a note with CRLF line endings is not a change. */
 const isDirty = (d: Draft | null) => !!d && (d.base === null || normalizeNoteText(d.text) !== normalizeNoteText(d.base));
 
-const put = async (id: string, fields: NoteFields, baseRev: string | null): Promise<PrivateNote> => ({
-  ...fields, id, ...(await api.putPrivateNote(id, fields, baseRev)),
+const put = async (id: string, fields: NoteFields, baseRev: string | null, stay = false): Promise<PrivateNote> => ({
+  ...fields, id, ...(await api.putPrivateNote(id, fields, baseRev, stay)),
 });
 
 /**
@@ -99,8 +105,8 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
    * out asks first.
    */
   const deletedElsewhere = useCallback(() => {
-    const { draft } = ref.current;
-    update(draft ? { warning: 'deleted', error: '', draft: { ...draft, base: null } } : { gone: true });
+    const { draft, attempt } = ref.current;
+    update(draft ? { warning: 'deleted', error: '', draft: { ...draft, base: null }, attempt: attempt && { ...attempt, gone: true } } : { gone: true });
   }, [update]);
 
   /** Shows the current version after a 409; false when it could not be loaded. */
@@ -127,8 +133,15 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
     try {
       const latest = await api.privateNote(note.id);
       if (!stillAsked() || latest.version <= ref.current.note!.version) return;
+      const { draft } = ref.current;
+      // The typed text itself: a save whose answer was lost did get there, so the editing ends as after any save.
+      const saved = !!draft && isDirty(draft) && normalizeNoteText(draft.text) === normalizeNoteText(latest.body);
       adopt(latest);
-      if (!ref.current.warning) notify(NOW_SHOWN, { tone: 'neutral' });
+      if (saved) {
+        update({ draft: null });
+        invalidate('privateNotes');
+        notify('Saved');
+      } else if (!ref.current.warning) notify(NOW_SHOWN, { tone: 'neutral' });
     } catch (e) {
       if (isGone(e) && stillAsked()) deletedElsewhere();
     } finally {
@@ -171,32 +184,47 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
       update({ busy: null });
     }
   };
-  const saveDraft = (work: (s: State & { draft: Draft }) => Promise<PrivateNote>) => finishDraft(work, 'Saved', 'Not saved');
+  const saveDraft = (work: (s: State & { draft: Draft }) => Promise<PrivateNote>) =>
+    finishDraft(async (s) => {
+      try {
+        return await work(s);
+      } catch (e) {
+        // The editor, which would show it, is gone with the page.
+        if (!mounted.current) notify(`The note was not saved: ${reasonAfterLeaving(e)}`, { tone: 'danger' });
+        throw e;
+      }
+    }, 'Saved', 'Not saved');
 
   const create = (attempt: Attempt) => {
     update({ attempt });
-    return put(attempt.id, attempt.fields, null);
+    return put(attempt.id, attempt.fields, null, true);
+  };
+  /** A retry: the same note with the same fields again, unless the text has changed since. */
+  const createAgain = (attempt: Attempt, text: string) => {
+    const body = normalizeNoteText(text);
+    return create(body === attempt.fields.body ? attempt : { ...attempt, fields: editNote(attempt.fields, { body }, new Date()) });
   };
 
-  const canSave = (s: State) => !s.busy && !s.warning && isDirty(s.draft) && (!!s.note || !!normalizeNoteText(s.draft!.text));
+  /** The text of a deleted note is on its way as another one; until that is saved, Save only tries it again. */
+  const copying = (s: State) => s.warning === 'deleted' && !!s.attempt && !s.attempt.gone;
+  const canSave = (s: State) =>
+    !s.busy && (!s.warning || copying(s)) && isDirty(s.draft) && (!!s.note || !!normalizeNoteText(s.draft!.text));
 
   const save = async () => {
     if (!canSave(ref.current)) return;
     await saveDraft(({ note, draft, attempt }) => {
       const body = normalizeNoteText(draft.text);
       const now = new Date();
-      if (note) return put(note.id, editNote(note, { body }, now), draft.rev);
-      if (!attempt) return create({ id: crypto.randomUUID(), fields: newNote(body, now) });
-      // A retry: the same fields again, unless the text has changed since.
-      return create(body === attempt.fields.body ? attempt : { ...attempt, fields: editNote(attempt.fields, { body }, now) });
+      if (note) return put(note.id, editNote(note, { body }, now), draft.rev, true);
+      return attempt ? createAgain(attempt, body) : create({ id: crypto.randomUUID(), fields: newNote(body, now) });
     });
   };
 
   /** Only the text is mine: what the other side renamed, pinned or archived stays. Another 409 warns again. */
   const keepMine = () =>
     saveDraft(async ({ note, draft, attempt }) => {
-      const theirs = await api.privateNote(note?.id ?? attempt!.id);
-      return put(theirs.id, editNote(theirs, { body: normalizeNoteText(draft.text) }, new Date()), theirs.rev);
+      const theirs = await api.privateNote(note?.id ?? attempt!.id, undefined, true);
+      return put(theirs.id, editNote(theirs, { body: normalizeNoteText(draft.text) }, new Date()), theirs.rev, true);
     });
 
   const loadTheirs = async () => {
@@ -204,11 +232,15 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
     if (ok) await finishDraft(({ note, attempt }) => api.privateNote(note?.id ?? attempt!.id), 'Loaded their version', 'Not loaded');
   };
 
-  /** A deleted id can never be used again, so the text continues as another note. */
+  /**
+   * A deleted id can never be used again, so the text continues as another note. Its id is fixed by the first attempt;
+   * until one has succeeded the text may still be the last copy, so the warning and the draft stay as they are.
+   */
   const saveAsNew = () =>
     saveDraft(({ note, draft, attempt }) => {
+      if (attempt && !attempt.gone) return createAgain(attempt, draft.text);
       const { extra, pinned } = note ?? attempt!.fields;
-      update({ note: null, warning: null, draft: { ...draft, base: '', rev: null } });
+      update({ note: null });
       return create({ id: crypto.randomUUID(), fields: { ...newNote(draft.text, new Date()), extra, pinned } });
     });
 
@@ -291,8 +323,8 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
           return;
         }
         const current = await reload(note.id);
-        // Left meanwhile, so there is no page to ask again on.
-        if (!mounted.current) {
+        // Left meanwhile, or the new version could not be loaded: there is nothing to ask again about.
+        if (!mounted.current || (!current && !ref.current.gone)) {
           notify(NOTHING_DONE, { tone: 'danger' });
           return;
         }

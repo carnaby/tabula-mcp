@@ -17,6 +17,13 @@ export function NoteHistoryDialog({
   const content = useQuery((s) => api.privateNoteRevision(note.id, selected!, s), [note.id, selected], {
     enabled: open && selected !== null, refetchOnFocus: false,
   });
+  // The text that replaced the selected one: that of the next newer version, null while it is the current one.
+  const at = revs.data?.items.findIndex((r) => r.version === selected) ?? -1;
+  const newer = at > 0 ? revs.data!.items[at - 1]!.version : null;
+  const next = useQuery((s) => api.privateNoteRevision(note.id, newer!, s), [note.id, newer], {
+    enabled: open && newer !== null, refetchOnFocus: false,
+  });
+  const nextBody = newer === null ? note.body : next.data?.version === newer ? next.data.body : null;
   const [busy, setBusy] = useState(false);
   const shown = selected !== null && content.data?.version === selected ? content.data : null;
   const close = () => {
@@ -65,7 +72,12 @@ export function NoteHistoryDialog({
         ))}
       </div>
       {selected !== null && (shown ? (
-        <div className="t-card t-card--pad private-note"><Markdown source={shown.body} untrusted /></div>
+        <>
+          {at >= 0 && shown.body === nextBody && (
+            <p className="t-subtle">Same text as the next version: only what a connected app keeps with the note differs.</p>
+          )}
+          <div className="t-card t-card--pad private-note"><Markdown source={shown.body} untrusted /></div>
+        </>
       ) : content.error && !content.loading ? (
         <Alert tone="danger">{content.error.message}</Alert>
       ) : (

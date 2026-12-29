@@ -40,11 +40,19 @@ const hasStatus = (e: unknown, ...statuses: number[]) => e instanceof ApiError &
 /** 410 is a deleted note, 404 one the server does not know: to the person both mean that it is not there. */
 export const isGone = (e: unknown) => hasStatus(e, 404, 410);
 const reason = (e: unknown) => (hasStatus(e, 413) ? 'a note can have at most 1 MiB of text' : (e as Error).message);
+/** No answer came (fetch throws its own error then), so nobody knows whether the server did what it was asked. */
+const isUnanswered = (e: unknown) => !(e instanceof ApiError);
+/** Saving again is always safe: the server takes the same content twice as one. */
+const saveFailed = (e: unknown) =>
+  isUnanswered(e) ? 'Not saved for certain: the connection was lost. Save again.' : `Not saved: ${reason(e)}`;
 /** The same for a person who has left the page, where nothing can be done about it any more. */
-const reasonAfterLeaving = (e: unknown) => {
-  if (hasStatus(e, 409)) return 'it was changed elsewhere';
-  if (isGone(e)) return 'it was deleted elsewhere';
-  return hasStatus(e, 401) ? 'you are signed out' : reason(e);
+const saveFailedAfterLeaving = (e: unknown) => {
+  if (isUnanswered(e)) return 'The note may not have been saved: the connection was lost.';
+  const why = hasStatus(e, 409) ? 'it was changed elsewhere'
+    : isGone(e) ? 'it was deleted elsewhere'
+    : hasStatus(e, 401) ? 'you are signed out'
+    : reason(e);
+  return `The note was not saved: ${why}`;
 };
 
 const startDraft = (note: PrivateNote | null): Draft => ({ text: note?.body ?? '', base: note?.body ?? '', rev: note?.rev ?? null });
@@ -79,6 +87,14 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
   }, []);
   const { confirm } = useConfirm();
   const notify = useToast();
+  /** The text of the last save that ended without an answer, until a later version shows whether the server has it. */
+  const unanswered = useRef<string | null>(null);
+  /** Whether a newer version is that very save, so nobody else's change. Asked once. */
+  const isOwnSave = (latest: PrivateNote) => {
+    const text = unanswered.current;
+    unanswered.current = null;
+    return text !== null && text === normalizeNoteText(latest.body);
+  };
 
   const dirty = isDirty(state.draft);
   const dirtyRef = useUnsavedGuard(dirty);
@@ -109,11 +125,18 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
     update(draft ? { warning: 'deleted', error: '', draft: { ...draft, base: null }, attempt: attempt && { ...attempt, gone: true } } : { gone: true });
   }, [update]);
 
-  /** Shows the current version after a 409; false when it could not be loaded. */
-  const reload = async (id: string): Promise<boolean> => {
+  /** Shows the current version after a 409; false when it could not be loaded, 'own' when it is a save whose answer was lost. */
+  const reload = async (id: string): Promise<boolean | 'own'> => {
     if (!mounted.current) return false;
     try {
-      adopt(await api.privateNote(id));
+      const latest = await api.privateNote(id);
+      if (isOwnSave(latest)) {
+        const { draft } = ref.current;
+        // Whatever was typed since goes on from the person's own text: no other version is at stake.
+        update({ note: latest, draft: draft && { ...draft, base: latest.body, rev: latest.rev }, warning: null, error: '' });
+        return 'own';
+      }
+      adopt(latest);
       return true;
     } catch (e) {
       if (isGone(e)) deletedElsewhere();
@@ -136,12 +159,14 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
       const { draft } = ref.current;
       // The typed text itself: a save whose answer was lost did get there, so the editing ends as after any save.
       const saved = !!draft && isDirty(draft) && normalizeNoteText(draft.text) === normalizeNoteText(latest.body);
+      const own = isOwnSave(latest);
       adopt(latest);
-      if (saved) {
-        update({ draft: null });
+      if (saved) update({ draft: null });
+      if (ref.current.warning) return;
+      if (saved || own) {
         invalidate('privateNotes');
         notify('Saved');
-      } else if (!ref.current.warning) notify(NOW_SHOWN, { tone: 'neutral' });
+      } else notify(NOW_SHOWN, { tone: 'neutral' });
     } catch (e) {
       if (isGone(e) && stillAsked()) deletedElsewhere();
     } finally {
@@ -164,13 +189,14 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
   // ---------- The text ----------
 
   /** Everything that ends a draft goes through here: success shows the note it returns, any failure gives the editor back. */
-  const finishDraft = async (work: (s: State & { draft: Draft }) => Promise<PrivateNote>, done: string, failed: string) => {
+  const finishDraft = async (work: (s: State & { draft: Draft }) => Promise<PrivateNote>, done: string, failed: (e: unknown) => string) => {
     const s = ref.current;
     const { draft } = s;
     if (!draft || s.busy) return;
     update({ busy: 'text', error: '' });
     try {
       const note = await work({ ...s, draft });
+      unanswered.current = null;
       update({ note, draft: null, attempt: null, warning: null });
       invalidate('privateNotes');
       notify(done);
@@ -179,7 +205,7 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
     } catch (e) {
       if (hasStatus(e, 409)) update({ warning: 'changed' });
       else if (isGone(e)) deletedElsewhere();
-      else update({ error: `${failed}: ${reason(e)}` });
+      else update({ error: failed(e) });
     } finally {
       update({ busy: null });
     }
@@ -189,11 +215,12 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
       try {
         return await work(s);
       } catch (e) {
+        if (isUnanswered(e)) unanswered.current = normalizeNoteText(s.draft.text);
         // The editor, which would show it, is gone with the page.
-        if (!mounted.current) notify(`The note was not saved: ${reasonAfterLeaving(e)}`, { tone: 'danger' });
+        if (!mounted.current) notify(saveFailedAfterLeaving(e), { tone: 'danger' });
         throw e;
       }
-    }, 'Saved', 'Not saved');
+    }, 'Saved', saveFailed);
 
   const create = (attempt: Attempt) => {
     update({ attempt });
@@ -229,7 +256,7 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
 
   const loadTheirs = async () => {
     const ok = await confirm({ title: 'Load their version?', message: 'Your unsaved text will be lost.', confirmLabel: 'Load', danger: true });
-    if (ok) await finishDraft(({ note, attempt }) => api.privateNote(note?.id ?? attempt!.id), 'Loaded their version', 'Not loaded');
+    if (ok) await finishDraft(({ note, attempt }) => api.privateNote(note?.id ?? attempt!.id), 'Loaded their version', (e) => `Not loaded: ${reason(e)}`);
   };
 
   /**
@@ -277,6 +304,7 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
   const change = async (make: (n: PrivateNote, now: Date) => NoteFields, done: string) => {
     const { note: before, busy } = ref.current;
     if (!before || busy) return;
+    let ownSave = false;
     update({ busy: 'other' });
     try {
       const after = await put(before.id, make(before, new Date()), before.rev);
@@ -292,12 +320,15 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
     } catch (e) {
       if (hasStatus(e, 409)) {
         const shown = await reload(before.id);
-        notify(shown && mounted.current ? `${NOTHING_DONE} Its current version is shown now.` : NOTHING_DONE, { tone: 'danger' });
+        ownSave = shown === 'own';
+        if (!ownSave) notify(shown && mounted.current ? `${NOTHING_DONE} Its current version is shown now.` : NOTHING_DONE, { tone: 'danger' });
       } else if (isGone(e)) deletedElsewhere();
       else notify(reason(e), { tone: 'danger' });
     } finally {
       update({ busy: null });
     }
+    // Only the person's own save was newer, so the change is made on top of it. Not twice: that save is settled now.
+    if (ownSave) await change(make, done);
   };
 
   const remove = async () => {

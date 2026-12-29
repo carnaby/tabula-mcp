@@ -47,7 +47,8 @@ export function NoteHistoryDialog({
       footer={
         <>
           <Button onClick={close}>Close</Button>
-          <Button variant="primary" icon="undo" disabled={!shown} loading={busy} onClick={() => void restore()}>Restore this version</Button>
+          {/* With the current text there is nothing to restore: the server would store nothing. */}
+          <Button variant="primary" icon="undo" disabled={!shown || shown.body === note.body} loading={busy} onClick={() => void restore()}>Restore this version</Button>
         </>
       }
     >

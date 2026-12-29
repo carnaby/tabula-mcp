@@ -14,6 +14,7 @@ const WEB_DIST = fileURLToPath(new URL('../../web/dist', import.meta.url));
 if (!existsSync(WEB_DIST)) throw new Error('run `pnpm build` first: this test opens the built web app');
 
 const CHANGED = 'Not saved: this note was changed elsewhere while you were editing.';
+const LOST = 'Not saved for certain: the connection was lost. Save again.';
 const DELETED = 'This note was deleted elsewhere. Your text is still here.';
 const NOTHING_DONE = 'This note was changed elsewhere, so nothing was done.';
 const NOW_SHOWN = 'Its current version is shown now.';
@@ -353,7 +354,7 @@ describe('when the answer to a save is lost', () => {
     await write('Only once');
     loseAnswer('PUT');
     await click('Save');
-    await eventually(errors).toContain('Not saved: ');
+    await eventually(errors).toBe(LOST);
     expect(await typed()).toBe('Only once');
     await click('Save');
     await eventually(shown).toBe('Only once');
@@ -367,7 +368,7 @@ describe('when the answer to a save is lost', () => {
     await write('First half');
     loseAnswer('PUT');
     await click('Save');
-    await eventually(errors).toContain('Not saved: ');
+    await eventually(errors).toBe(LOST);
     await page.focus(EDITOR);
     await page.keyboard.type(', second half');
     await click('Save');
@@ -384,7 +385,7 @@ describe('when the answer to a save is lost', () => {
     await eventually(unsavedDot).toBe(true);
     loseAnswer('PUT');
     await click('Save');
-    await eventually(errors).toContain('Not saved: ');
+    await eventually(errors).toBe(LOST);
     await focusAndCheck(id);
     expect(await errors()).toBe('');
     expect(await warnings()).toBe('');
@@ -396,12 +397,57 @@ describe('when the answer to a save is lost', () => {
     await edit('And once more');
     loseAnswer('PUT');
     await click('Save');
-    await eventually(errors).toContain('Not saved: ');
+    await eventually(errors).toBe(LOST);
+    await eventually(toasts).toEqual([]);
     await click('Cancel');
     await answer('Discard');
     await eventually(shown).toBe('And once more');
     expect(await errors()).toBe('');
+    expect(await toasts()).toEqual(['Saved']);
     expect(await theApp.read(id)).toMatchObject({ body: 'And once more', version: 3 });
+
+    // From here on another version is somebody else's again.
+    await eventually(toasts).toEqual([]);
+    await theApp.change(id, { pinned: true });
+    await focusAndCheck(id);
+    expect(await toasts()).toEqual([expect.stringContaining('changed elsewhere')]);
+  });
+
+  it.each(['', ' and more'])('a pin while editing goes on from the saved text, with "%s" typed since', async (more) => {
+    const id = await theApp.create();
+    await open(id);
+    await edit('Mine');
+    loseAnswer('PUT');
+    await click('Save');
+    await eventually(errors).toBe(LOST);
+    await page.focus(EDITOR);
+    if (more) await page.keyboard.type(more);
+    await click('Pin');
+    await eventually(toasts).toEqual(['Pinned']);
+    expect(await warnings()).toBe('');
+    expect(await errors()).toBe('');
+    expect(await typed()).toBe(`Mine${more}`);
+    expect(await unsavedDot()).toBe(more !== '');
+    expect(await theApp.read(id)).toMatchObject({ body: 'Mine', pinned: true, version: 3 });
+    if (!more) return;
+    await click('Save');
+    await eventually(shown).toBe(`Mine${more}`);
+    expect(await theApp.read(id)).toMatchObject({ body: `Mine${more}`, pinned: true, version: 4 });
+  });
+
+  it('a pin is still refused when the app has changed the saved text since', async () => {
+    const id = await theApp.create();
+    await open(id);
+    await edit('Mine');
+    loseAnswer('PUT');
+    await click('Save');
+    await eventually(errors).toBe(LOST);
+    await theApp.change(id, { body: 'Theirs' });
+    await click('Pin');
+    await eventually(toasts).toEqual([`${NOTHING_DONE} ${NOW_SHOWN}`]);
+    expect(await warnings()).toContain(CHANGED);
+    expect(await typed()).toBe('Mine');
+    expect(await theApp.read(id)).toMatchObject({ body: 'Theirs', pinned: false, version: 3 });
   });
 });
 
@@ -422,7 +468,7 @@ describe('a note deleted elsewhere while its text is open', () => {
     await click(name);
     await eventually(puts).toBe(before + 1);
     await eventually(() => button('Save as a new note')).toBe('enabled');
-    expect(await errors()).toContain('Not saved: ');
+    expect(await errors()).toBe(LOST);
   }
 
   it.each(['Save', 'Save as a new note'])('stays the last copy until the new note is saved, which "%s" then does once', async (retry) => {
@@ -471,7 +517,7 @@ describe('a note deleted elsewhere while its text is open', () => {
     expect(await typed()).toBe('My last words');
     loseAnswer('PUT');
     await click('Save as a new note');
-    await eventually(errors).toContain('Not saved: ');
+    await eventually(errors).toBe(LOST);
     expect(await typed()).toBe('My last words');
     await click('Save');
     await eventually(shown).toBe('My last words');
@@ -532,7 +578,7 @@ describe('a note deleted elsewhere while its text is open', () => {
     await edit('Changed');
     loseRequest('PUT');
     await click('Save');
-    await eventually(errors).toContain('Not saved: ');
+    await eventually(errors).toBe(LOST);
     await theApp.remove(id);
     await focusAndCheck(id);
     expect(await warnings()).toContain(DELETED);
@@ -680,24 +726,24 @@ describe('while a request is on its way', () => {
 describe('a save that fails after the person has left the page says so', () => {
   type Held = ReturnType<typeof hold>;
   const cases: [string, string, (id: string, save: Held) => Promise<unknown>][] = [
-    ['changed elsewhere', 'it was changed elsewhere', async (id, save) => {
+    ['changed elsewhere', 'The note was not saved: it was changed elsewhere', async (id, save) => {
       await theApp.change(id, { body: 'Theirs' });
       await save.release();
     }],
-    ['deleted elsewhere', 'it was deleted elsewhere', async (id, save) => {
+    ['deleted elsewhere', 'The note was not saved: it was deleted elsewhere', async (id, save) => {
       await theApp.remove(id);
       await save.release();
     }],
-    ['signed out', 'you are signed out', async (_, save) => {
+    ['signed out', 'The note was not saved: you are signed out', async (_, save) => {
       await db.delete(uiSessions);
       await save.release();
     }],
-    ['too long', 'a note can have at most 1 MiB of text', async (_, save) =>
+    ['too long', 'The note was not saved: a note can have at most 1 MiB of text', async (_, save) =>
       cdp.send('Fetch.fulfillRequest', { requestId: await save.held, responseCode: 413, body: btoa('{"error":"too_large","message":"too long"}') })],
-    ['no network', 'Failed to fetch', async (_, save) =>
+    ['no answer', 'The note may not have been saved: the connection was lost.', async (_, save) =>
       cdp.send('Fetch.failRequest', { requestId: await save.held, errorReason: 'ConnectionReset' })],
   ];
-  it.each(cases)('%s', async (_, why, fail) => {
+  it.each(cases)('%s', async (_, message, fail) => {
     const id = await theApp.create();
     await open(id);
     await edit('Mine');
@@ -710,7 +756,7 @@ describe('a save that fails after the person has left the page says so', () => {
     // The requests of the new page are done, so only the save is left to fail.
     await page.waitForNetworkIdle({ concurrency: 1, idleTime: 300 });
     await fail(id, save);
-    await eventually(toasts).toEqual([`The note was not saved: ${why}`]);
+    await eventually(toasts).toEqual([message]);
     expect(await heading()).toBe('Thoughts');
     expect((await theApp.list()).filter((n) => !n.deleted).length).toBeLessThanOrEqual(1);
   });
@@ -822,6 +868,8 @@ describe('deleting and restoring a version of a note changed elsewhere', () => {
     // v3 differs from the current version, and v1 from v2, only in what the app keeps.
     await select(1, 'Second');
     await eventually(dialogText).toContain(SAME);
+    // Its text is the current one, so there is nothing to restore.
+    expect(await button('Restore this version')).toBe('disabled');
     await select(2, 'First');
     await roundTrip();
     expect(await dialogText()).not.toContain(SAME);

@@ -1,8 +1,11 @@
+import type { NoteFields } from '@tabula/shared/notes';
+import { hasUnsavedChanges } from './router';
 import type {
   FileRevision, FileRevisionContent, Memory, MemoryKind, MemorySort, Page, Project, AgentList, RecallPreview, RefTarget, SearchHit, Source, Thought,
   ProjectFile, ProjectFileContent, ThoughtRevision, ThoughtSort,
   ActivityPage, ActivityType, Attachment, Dashboard, DocumentState, DocumentTextView, TranscriptState, WorkerStatus, ReportDetail, Report, ReportSort, ReportStatus, ReportSummary,
   MessageCounts, MessageGroup, MessageDetail, MessagePatch, MessageStatusFilter, MessageSummary, MessageToken, MessageType, SecurityOverview,
+  PrivateNote, PrivateNoteItem, PrivateNoteRevision, PrivateNoteRevisionMeta, PrivateNoteState,
 } from './types';
 
 /** A token stored by the release before passkeys (key "tabula.token"): removed and never sent. */
@@ -22,7 +25,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, stay = false): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method,
     signal,
@@ -32,6 +35,10 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 401) {
+    // Reloading shows the sign-in screen, but it would throw typed text away, on iOS without even a question. Signing
+    // in in another tab lets this page continue where the session cookie is shared; an installed app may have its own.
+    // `stay`: the caller tells the person itself, which a reload would wipe out.
+    if (stay || hasUnsavedChanges()) throw new ApiError(401, 'You are signed out. Sign in to Tabula in another tab, then try again here. If that does not help, copy your text and reload this page.');
     window.location.reload();
     throw new ApiError(401, 'unauthorized');
   }
@@ -104,6 +111,25 @@ export const api = {
   deleteThought: (id: string) => request<void>('DELETE', `/thoughts/${id}`),
   revisions: (id: string, signal?: S) => request<ThoughtRevision[]>('GET', `/thoughts/${id}/revisions`, undefined, signal),
   restoreRevision: (id: string, revId: string) => request<Thought>('POST', `/thoughts/${id}/revisions/${revId}/restore`),
+
+  /** The words go in the request body: a URL would end up in logs. */
+  searchPrivateNotes: (q: string, signal?: S) => request<{ items: PrivateNoteItem[] }>('POST', '/private-notes/search', { q }, signal),
+  privateNotes: (signal?: S) => request<{ items: PrivateNoteItem[] }>('GET', '/private-notes', undefined, signal),
+  /** `stay`: for a save, whose page may be left before the answer: being signed out is thrown and does not reload the app. */
+  privateNote: (id: string, signal?: S, stay?: boolean) =>
+    request<PrivateNote>('GET', `/private-notes/${encodeURIComponent(id)}`, undefined, signal, stay),
+  /** `baseRev` is the rev the change was made from, null for a new note; 409 when the note has another one by now. */
+  putPrivateNote: (id: string, n: NoteFields, baseRev: string | null, stay?: boolean) =>
+    // Field by field: the server refuses unknown ones, and a whole note carries its id, version and rev as well.
+    request<PrivateNoteState>('PUT', `/private-notes/${encodeURIComponent(id)}`, {
+      name: n.name, body: n.body, extra: n.extra, created: n.created, changed_at: n.changed_at, pinned: n.pinned, archived: n.archived, base_rev: baseRev,
+    }, undefined, stay),
+  deletePrivateNote: (id: string, baseRev: string) =>
+    request<PrivateNoteState>('DELETE', `/private-notes/${encodeURIComponent(id)}${qs({ base_rev: baseRev })}`),
+  privateNoteRevisions: (id: string, signal?: S) =>
+    request<{ items: PrivateNoteRevisionMeta[] }>('GET', `/private-notes/${encodeURIComponent(id)}/revisions`, undefined, signal),
+  privateNoteRevision: (id: string, version: number, signal?: S) =>
+    request<PrivateNoteRevision>('GET', `/private-notes/${encodeURIComponent(id)}/revisions/${version}`, undefined, signal),
 
   reports: (f: { project?: string; status?: ReportStatus | 'open' | 'all'; q?: string } & Paging<ReportSort>, signal?: S) =>
     request<Page<ReportSummary>>('GET', `/reports${qs(f)}`, undefined, signal),

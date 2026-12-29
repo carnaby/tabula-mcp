@@ -8,6 +8,8 @@ import { HomePage } from './pages/HomePage';
 import { InboxPage } from './pages/InboxPage';
 import { MessagePage } from './pages/MessagePage';
 import { NewProjectDialog } from './pages/NewProjectDialog';
+import { PrivateNotePage } from './pages/PrivateNotePage';
+import { PrivateNotesPage } from './pages/PrivateNotesPage';
 import { ProjectPage } from './pages/ProjectPage';
 import { ReportPage } from './pages/ReportPage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -24,6 +26,9 @@ function title(route: Route, projects: Project[] | undefined): string {
     case 'home': return 'Home';
     case 'thoughts': return 'Thoughts';
     case 'thought': return route.id === 'new' ? 'New thought' : 'Thought';
+    // Never the note's own title: the browser keeps page titles in its history.
+    case 'privateNotes':
+    case 'privateNote': return 'Private notes';
     case 'global': return 'Global';
     case 'search': return 'Search';
     case 'reports': return 'Reports';
@@ -94,6 +99,8 @@ function Page({ route, projects }: { route: Route; projects: Project[] | undefin
     case 'home': return <HomePage projects={projects} />;
     case 'thoughts': return <ThoughtsPage />;
     case 'thought': return <ThoughtEditorPage id={route.id} from={route.from} />;
+    case 'privateNotes': return <PrivateNotesPage />;
+    case 'privateNote': return <PrivateNotePage id={route.id} />;
     case 'global': return <GlobalPage tab={route.tab} memory={route.memory} projects={projects} />;
     case 'search': return <SearchPage q={route.q} projects={projects} />;
     case 'reports': return <ReportsPage projects={projects} />;

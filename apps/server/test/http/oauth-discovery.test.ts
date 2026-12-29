@@ -25,6 +25,7 @@ describe('discovery', () => {
       ['/.well-known/oauth-protected-resource', 'mcp', ['mcp']],
       ['/.well-known/oauth-protected-resource/api', 'api', ['api']],
       ['/.well-known/oauth-protected-resource/app-api', 'app-api', ['app', 'inbox:read']],
+      ['/.well-known/oauth-protected-resource/notes-api', 'notes-api', ['notes']],
     ] as const) {
       const res = await app.inject({ method: 'GET', url: path });
       expect(res.statusCode, path).toBe(200);
@@ -48,7 +49,7 @@ describe('discovery', () => {
       code_challenge_methods_supported: ['S256'],
       token_endpoint_auth_methods_supported: ['none'],
       revocation_endpoint_auth_methods_supported: ['none'],
-      scopes_supported: ['mcp', 'api', 'app', 'inbox:read', 'offline_access'],
+      scopes_supported: ['mcp', 'api', 'app', 'notes', 'inbox:read', 'offline_access'],
       authorization_response_iss_parameter_supported: true,
     });
   });

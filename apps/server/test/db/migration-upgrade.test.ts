@@ -492,3 +492,54 @@ describe('permissions to add a passkey belong to a session (migration 0033)', ()
     }
   });
 });
+
+describe('private notes (migrations 0034 and 0035)', () => {
+  it('leaves thoughts and connections as they were and refuses a tombstone that still holds something', async () => {
+    const name = 'tabula_upgrade_private_notes';
+    await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    const url = new URL(upgradeUrl);
+    url.pathname = `/${name}`;
+    const c = postgres(url.href, { max: 1, onnotice: () => {} });
+    try {
+      await migrateUpTo(c, 33);
+      await c`INSERT INTO thoughts (title, body, source, edited_by) VALUES ('Nápad', 'text', 'human', 'human')`;
+      const [app] = await c`INSERT INTO oauth_clients (client_name, redirect_uris) VALUES ('An app', '{https://client.example.com/callback}') RETURNING id`;
+      await c`INSERT INTO oauth_connections (client_id, name, resource, scope, redirect_uri) VALUES (${app!.id}, 'an-app', 'app', 'app', 'https://client.example.com/callback')`;
+      const existing = async () => [
+        [...(await c`SELECT * FROM thoughts`)], [...(await c`SELECT * FROM oauth_clients`)], [...(await c`SELECT * FROM oauth_connections`)],
+      ];
+      const before = await existing();
+      expect(before.map((r) => r.length)).toEqual([1, 1, 1]);
+
+      await expect(runMigrations(url.href)).resolves.toBeUndefined();
+      expect(await existing()).toEqual(before);
+
+      const live = {
+        id: '00000000-0000-4000-8000-000000000001', name: 'a', body: 'b', extra: '', created: null, changed_at: 1,
+        pinned: false, archived: false, version: 1, rev: 'r', deleted_at: null,
+      };
+      const tombstone = {
+        ...live, id: '00000000-0000-4000-8000-000000000002', name: null, body: null, extra: null, changed_at: null,
+        deleted_at: '2026-12-29T10:00:00Z',
+      };
+      const insert = async (row: Record<string, unknown>) => c`INSERT INTO private_notes ${c(row)}`;
+      const leftovers = { name: 'a', body: 'b', extra: '', created: '2026', changed_at: 1, pinned: true, archived: true };
+      for (const [column, value] of Object.entries(leftovers)) {
+        await expect(insert({ ...tombstone, [column]: value }), column).rejects.toThrow(/private_notes_tombstone/);
+      }
+      for (const column of ['name', 'body', 'extra', 'changed_at']) {
+        await expect(insert({ ...live, [column]: null }), column).rejects.toThrow(/private_notes_tombstone/);
+      }
+      await insert(tombstone);
+      await insert(live);
+
+      // Migration 0035: a connection may be made for the notes.
+      await c`INSERT INTO oauth_connections (client_id, name, resource, scope, redirect_uri) VALUES (${app!.id}, 'a-notes-app', 'notes', 'notes', 'https://client.example.com/callback')`;
+      expect([...(await c`SELECT name FROM oauth_connections WHERE resource = 'notes'`)]).toEqual([{ name: 'a-notes-app' }]);
+    } finally {
+      await c.end();
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    }
+  });
+});

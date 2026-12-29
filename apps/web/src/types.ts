@@ -1,3 +1,5 @@
+import type { NoteFields } from '@tabula/shared/notes';
+
 export type MemoryKind = 'rule' | 'gotcha' | 'decision' | 'fact';
 export const KINDS: MemoryKind[] = ['rule', 'gotcha', 'decision', 'fact'];
 export const KIND_INFO: Record<MemoryKind, { label: string; hint: string }> = {
@@ -63,6 +65,13 @@ export type ThoughtRevision = {
   editedByModel: string | null;
   createdAt: string;
 };
+
+/** The state of a private note on the server; `rev` is new with every change. */
+export type PrivateNoteState = { version: number; rev: string };
+export type PrivateNote = NoteFields & PrivateNoteState & { id: string };
+export type PrivateNoteItem = PrivateNoteState & { id: string; title: string; changed_at: number; pinned: boolean; archived: boolean };
+export type PrivateNoteRevisionMeta = { version: number; changed_at: number };
+export type PrivateNoteRevision = PrivateNoteRevisionMeta & { body: string; extra: string };
 
 export type SearchHit = {
   id: string;
@@ -306,6 +315,6 @@ export type SecurityOverview = {
   fresh: boolean;
   publicUrl: string;
   passkeys: Array<{ id: string; name: string; createdAt: string; lastUsedAt: string | null }>;
-  connections: Array<{ id: string; name: string; app: string; target: string; resource: 'mcp' | 'api' | 'app'; scope: string; createdAt: string; lastUsedAt: string | null }>;
+  connections: Array<{ id: string; name: string; app: string; target: string; resource: 'mcp' | 'api' | 'app' | 'notes'; scope: string; createdAt: string; lastUsedAt: string | null }>;
   sessions: Array<{ id: string; device: string; createdAt: string; lastUsedAt: string; current: boolean }>;
 };

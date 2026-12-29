@@ -5,7 +5,9 @@ import { useQuery } from '../hooks/data';
 import { needsFreshAuth, useFreshAuth } from '../hooks/freshAuth';
 import { Alert, Badge, Button, Skeleton, useConfirm, useToast } from '../ui';
 
-const RESOURCE_LABEL: Record<'mcp' | 'api' | 'app', string> = { mcp: 'MCP', api: 'REST API', app: 'App API' };
+const RESOURCE_LABEL: Record<'mcp' | 'api' | 'app' | 'notes', string> = {
+  mcp: 'MCP', api: 'REST API', app: 'App API', notes: 'Private notes',
+};
 
 function Used({ iso, never }: { iso: string | null; never: string }) {
   return iso ? <>used <TimeAgo iso={iso} /></> : <>{never}</>;

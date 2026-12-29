@@ -15,9 +15,48 @@ import { apiRoutes } from './api.js';
 import { appApiRoutes } from './app-api.js';
 import { registerCliRoutes } from './cli.js';
 import { inboxApiRoutes } from './inbox-api.js';
+import { notesApiRoutes } from './notes-api.js';
 import { mediaSigningKey } from '../media/key.js';
 import { MediaStore } from '../media/store.js';
 import { registerMediaRoute } from './reports-api.js';
+
+const NOTE_PATHS = /\/(notes-api|api\/+private-notes)/i;
+/** A path still encoded after this many rounds of decoding is nobody's honest request. */
+const DECODE_ROUNDS = 3;
+
+/** The path with its "." and ".." segments resolved; ".." at the root stays there. */
+function resolveDots(path: string): string {
+  const out: string[] = [];
+  for (const segment of path.split('/')) {
+    if (segment === '..') out.splice(Math.max(1, out.length - 1));
+    else if (segment !== '.') out.push(segment);
+  }
+  return out.join('/');
+}
+
+/**
+ * Hides everything after /notes-api and /api/private-notes: agents may read logs, and an id or a search word there
+ * belongs to a private note. The router decodes a path before matching it, so the prefix is looked for in the decoded
+ * path too, anywhere in it (an absolute-form target), as it is written and with its dot segments resolved; a path
+ * encoded so many times over that the prefix cannot be ruled out is hidden whole, and so is an absolute-form target
+ * whose query comes before any path. A query of any other path may name the prefix, as an OAuth resource does.
+ */
+function maskNotePaths(url: string): string {
+  const target = url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, '');
+  if (target !== url && /^[?#]/.test(target)) return '/***';
+  let path = target.split(/[?#]/, 1)[0]!;
+  for (let round = 0; ; round++) {
+    for (const written of [path, resolveDots(path)]) {
+      const found = NOTE_PATHS.exec(written);
+      if (found) return `${written.slice(0, found.index)}${/^\/n/i.test(found[0]) ? '/notes-api' : '/api/private-notes'}/***`;
+    }
+    // ASCII only, which both prefixes are: unlike decodeURIComponent it never fails on the rest of the path.
+    const decoded = path.replace(/%[0-7][0-9a-f]/gi, (code) => String.fromCharCode(parseInt(code.slice(1), 16)));
+    if (decoded === path) return url;
+    if (round === DECODE_ROUNDS) return '/***';
+    path = decoded;
+  }
+}
 
 // An old connector secret in the /mcp/<secret> path (old claude.ai connectors may still call it), a passkey
 // registration link, the signature of /media links (valid for hours) and an Inbox token put in a URL by mistake must
@@ -25,7 +64,7 @@ import { registerMediaRoute } from './reports-api.js';
 // registration link anywhere in the URL and in any case, so a mistyped variant (/PASSKEY/register/…, //passkey/…, an
 // absolute-form target) that ends in the not-found log is masked too.
 const maskUrl = (url: string) =>
-  url
+  maskNotePaths(url)
     .replace(/^\/+mcp\/[^/?#]+/i, '/mcp/***')
     .replace(/\/+passkey\/register\/[^/?#]+/gi, '/passkey/register/***')
     .replace(/([?&]sig=)[^&#]*/g, '$1***')
@@ -91,6 +130,7 @@ export async function buildApp(deps: {
   await app.register(apiRoutes, { prefix: '/api', db: deps.db, config: deps.config, store, mediaKey, authCtx });
   await app.register(inboxApiRoutes, { prefix: '/inbox-api/v1', db: deps.db });
   await app.register(appApiRoutes, { prefix: '/app-api', db: deps.db, config: deps.config, store, authCtx });
+  await app.register(notesApiRoutes, { prefix: '/notes-api', db: deps.db, authCtx });
 
   if (deps.config.webDist !== null) {
     const webRoot = resolve(deps.config.webDist);

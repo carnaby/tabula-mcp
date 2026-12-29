@@ -3,7 +3,7 @@ import { api, ApiError } from '../api';
 import { WorkerIndicator } from '../features/reports/WorkerIndicator';
 import { useQuery } from '../hooks/data';
 import { promptInstall, useCanInstall } from '../pwa';
-import { href, type Route, sectionOf } from '../router';
+import { hasUnsavedChanges, href, type Route, sectionOf } from '../router';
 import type { Project, WorkerStatus } from '../types';
 import { Button, Icon, type IconName, IconButton, Input, Kbd, Logo, Segmented, useConfirm, useTheme, useToast } from '../ui';
 
@@ -57,6 +57,7 @@ export function Sidebar({
 
         <div className="nav-section">Notebook</div>
         <NavItem to={href.thoughts()} icon="lightbulb" label="Thoughts" active={section.name === 'thoughts' || section.name === 'thought'} />
+        <NavItem to={href.privateNotes()} icon="lock" label="Private notes" active={section.name === 'privateNotes' || section.name === 'privateNote'} />
         <NavItem to={href.reports()} icon="inbox" label="Reports" count={openReports || undefined} active={section.name === 'reports' || section.name === 'report'} />
 
         <div className="nav-section">For agents</div>
@@ -101,14 +102,20 @@ export function Sidebar({
           icon="logOut"
           label="Sign out"
           onClick={async () => {
-            const message = 'This browser signs out of Tabula. You sign in again with your passkey.';
+            // Said here because iOS asks nothing when the page reloads.
+            const lost = hasUnsavedChanges() ? ' Your unsaved text will be lost.' : '';
+            const message = `This browser signs out of Tabula. You sign in again with your passkey.${lost}`;
             if (!(await confirm({ title: 'Sign out?', message, confirmLabel: 'Sign out' }))) return;
             try {
               // Ends the session on the server too.
               await api.logout();
             } catch (e) {
-              // 401: nothing left to end; the request has already reloaded into the sign-in screen.
-              if (e instanceof ApiError && e.status === 401) return;
+              // 401: nothing left to end, only the sign-in screen to show. With unsaved text the request did not reload
+              // by itself; here the person asked to leave, and the browser still asks about the text.
+              if (e instanceof ApiError && e.status === 401) {
+                window.location.reload();
+                return;
+              }
               // Otherwise the session may still be alive on the server: stay here and let the user retry.
               notify('Sign out failed — try again.', { tone: 'danger' });
               return;

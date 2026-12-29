@@ -239,6 +239,20 @@
       "when": 1798489580992,
       "tag": "0033_passkey_registration_session",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798539651186,
+      "tag": "0034_private_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798540364080,
+      "tag": "0035_notes_resource",
+      "breakpoints": true
     }
   ]
 }

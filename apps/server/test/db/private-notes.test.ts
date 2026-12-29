@@ -316,32 +316,48 @@ describe('two writers at once', () => {
     SELECT count(*)::int AS n FROM pg_stat_activity
     WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"private_note%'`))[0]!.n;
 
-  /** Both writers start while another connection holds a lock, which is released only once both wait on a lock. */
-  async function racing(lock: (c: postgres.Sql) => Promise<unknown>, writers: (() => Promise<NoteWrite>)[]): Promise<NoteWrite[]> {
+  /**
+   * The writers start while another connection holds a lock, each only once the one before it waits on a lock, so that
+   * they get through in this order. The lock is released when all of them wait.
+   */
+  async function settling(
+    lock: (c: postgres.Sql) => Promise<unknown>, writers: (() => Promise<NoteWrite>)[],
+  ): Promise<PromiseSettledResult<NoteWrite>[]> {
     const locker = postgres(inject('databaseUrl'), { max: 1, onnotice: () => {} });
     try {
       await locker`BEGIN`;
       await lock(locker);
-      const results = Promise.all(writers.map((w) => w()));
-      // Without this a failure below would leave an unhandled rejection behind.
-      results.catch(() => {});
-      const deadline = Date.now() + 5000;
-      while ((await waiting()) < writers.length) {
-        if (Date.now() > deadline) throw new Error('the writers never queued on the lock');
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      const results: Promise<NoteWrite>[] = [];
+      for (const start of writers) {
+        const result = start();
+        // Without this a failure below would leave an unhandled rejection behind.
+        result.catch(() => {});
+        results.push(result);
+        const deadline = Date.now() + 5000;
+        while ((await waiting()) < results.length) {
+          if (Date.now() > deadline) throw new Error('the writers never queued on the lock');
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
       }
       await locker`COMMIT`;
-      return await results;
+      return await Promise.allSettled(results);
     } finally {
       await locker.end();
     }
   }
+  /** The same for writers none of which may be refused with an error. */
+  const racing = async (...args: Parameters<typeof settling>): Promise<NoteWrite[]> =>
+    (await settling(...args)).map((r) => {
+      if (r.status === 'rejected') throw r.reason;
+      return r.value;
+    });
+  const holdRow = (id: string) => async (c: postgres.Sql) => c`SELECT 1 FROM private_notes WHERE id = ${id} FOR UPDATE`;
 
   it('accepts one of two updates from the same rev', async () => {
     const { id, state } = await create();
     const texts = ['from A', 'from B'];
     const results = await racing(
-      async (c) => c`SELECT 1 FROM private_notes WHERE id = ${id} FOR UPDATE`,
+      holdRow(id),
       texts.map((body) => () => putNote(db, id, note({ body }), state.rev)),
     );
     const winner = results.findIndex((r) => r.ok);
@@ -373,5 +389,36 @@ describe('two writers at once', () => {
     );
     expect(results.map((r) => r.ok)).toEqual([true, true]);
     expect(results[0]!.state).toEqual(results[1]!.state);
+  });
+
+  it('does not delete a text saved just before the delete', async () => {
+    const { id, state } = await create({ body: 'old' });
+    const [update, del] = await racing(holdRow(id), [
+      () => putNote(db, id, note({ body: 'just saved' }), state.rev), () => deleteNote(db, id, state.rev),
+    ]);
+    expect(update).toEqual({ ok: true, state: { version: 2, rev: expect.any(String) } });
+    expect(del).toEqual({ ok: false, state: update!.state });
+    expect(await getNote(db, id)).toMatchObject({ body: 'just saved', ...update!.state });
+    expect(await getNoteRevision(db, id, 1)).toMatchObject({ body: 'old' });
+  });
+
+  it('takes two deletes from the same rev as one', async () => {
+    const { id, state } = await create();
+    const [first, second] = await racing(holdRow(id), [() => deleteNote(db, id, state.rev), () => deleteNote(db, id, state.rev)]);
+    expect(first).toEqual({ ok: true, state: { version: 2, rev: expect.any(String) } });
+    expect(second).toEqual(first);
+    expect(await rows()).toEqual([expect.objectContaining({ id, body: null, ...first!.state })]);
+  });
+
+  it('does not bring back a note deleted just before the update', async () => {
+    const { id, state } = await create();
+    const later = await write(id, note({ body: 'two' }), state);
+    const [del, update] = await settling(holdRow(id), [
+      () => deleteNote(db, id, later.rev), () => putNote(db, id, note({ body: 'three' }), later.rev),
+    ]);
+    expect(del).toEqual({ status: 'fulfilled', value: { ok: true, state: { version: 3, rev: expect.any(String) } } });
+    expect(update).toMatchObject({ status: 'rejected', reason: { code: 'gone' } });
+    expect(await rows()).toEqual([expect.objectContaining({ id, name: null, body: null, version: 3, deleted_at: expect.anything() })]);
+    expect(await revisionRows()).toEqual([]);
   });
 });

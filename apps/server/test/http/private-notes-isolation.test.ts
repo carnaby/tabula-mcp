@@ -15,7 +15,7 @@ import { createMessage } from '../../src/domain/messages.js';
 import { listNoteHeads } from '../../src/domain/private-notes.js';
 import { createReport } from '../../src/domain/reports.js';
 import { setSyncConfig } from '../../src/domain/sync-config.js';
-import { createThought, HUMAN } from '../../src/domain/thoughts.js';
+import { createThought, HUMAN, updateThought } from '../../src/domain/thoughts.js';
 import { buildApp } from '../../src/http/app.js';
 import { MediaStore } from '../../src/media/store.js';
 import { finishNextJob, issueTestAccessToken, seedProject, TEST_MCP_TOKEN, TEST_PUBLIC_URL, TEST_TOKEN, testConfig, useTestDb, useTestTokens } from '../helpers.js';
@@ -32,11 +32,16 @@ const WORD = 'kvasnica';
 /** Only in the notes and never sent: wherever it appears, a note leaked. */
 const MARKER = 'tajomstvoxyz';
 const FILE = `docs/${WORD}.md`;
+const OTHER_FILE = `docs/other-${WORD}.md`;
 
 const db = useTestDb();
 useTestTokens(db);
 const mediaDir = mkdtempSync(join(tmpdir(), 'tabula-isolation-'));
-const config = testConfig({ media: { dir: mediaDir, maxBytes: 10 * 1024 * 1024, purgeAfterHours: 24, ffmpeg: 'ffmpeg', ffprobe: 'ffprobe' } });
+const config = testConfig({
+  // Nothing listens there: the status of the transcription is answered at once, without the network.
+  fornax: { url: 'http://127.0.0.1:1', token: 'f'.repeat(32), priority: 'high' },
+  media: { dir: mediaDir, maxBytes: 10 * 1024 * 1024, purgeAfterHours: 24, ffmpeg: 'ffmpeg', ffprobe: 'ffprobe' },
+});
 const store = new MediaStore(mediaDir, config.media.maxBytes);
 let app: FastifyInstance;
 let base: string;
@@ -49,19 +54,27 @@ afterAll(() => app.close());
 
 // ---------- What is there besides the notes ----------
 
-type Seed = Record<'rule' | 'file' | 'sha' | 'thought' | 'report' | 'photo' | 'audio' | 'document' | 'video' | 'message', string>;
+type Seed = Record<
+  'rule' | 'file' | 'sha' | 'othersha' | 'thought' | 'thoughtref' | 'report' | 'photo' | 'audio' | 'document' | 'video' | 'message', string
+>;
 
-/** One record of every kind an agent can read, each with WORD in it. */
+/** One record of every kind an agent can read, each with WORD in it; the file and the thought have an earlier version. */
 async function seedRecords(): Promise<Seed> {
   await seedProject(db, 'demo');
   await seedProject(db, 'other');
   await setSyncConfig(db, 'demo', { sync: ['docs/**'], state: [] });
   const rule = await createMemory(db, { projectId: 'global', kind: 'rule', title: `Rule ${WORD}`, body: WORD, source: 'agent', agentLabel: 'test' });
-  const put = await putFile(db, 'demo', { path: FILE, content: `# ${WORD}`, baseSha256: null, isState: true }, 'cli');
-  if (!put.ok) throw new Error('the file was not stored');
+  const put = async (path: string, content: string, baseSha256: string | null) => {
+    const r = await putFile(db, 'demo', { path, content, baseSha256, isState: true }, 'cli');
+    if (!r.ok) throw new Error('the file was not stored');
+    return r.sha256;
+  };
+  const sha = await put(FILE, `# ${WORD} again`, await put(FILE, `# ${WORD}`, null));
   const files = await app.inject({ method: 'GET', url: '/api/projects/demo/files', headers: { authorization: `Bearer ${TEST_TOKEN}` } });
   const file = /"id":"([0-9a-f-]{36})"/.exec(files.body)![1]!;
+  const othersha = await put(OTHER_FILE, WORD, null);
   const thought = await createThought(db, { title: `Thought ${WORD}`, body: WORD, tags: [WORD] }, HUMAN);
+  await updateThought(db, thought.id, { body: `${WORD} again`, expectedVersion: 1 }, HUMAN);
   const report = await createReport(db, { projectId: 'demo', title: `Report ${WORD}`, body: WORD }, HUMAN);
   const message = await createMessage(
     db, { to: 'demo', from: 'other', type: 'request', title: `Message ${WORD}`, body: WORD }, { source: 'agent', label: 'test' },
@@ -93,7 +106,10 @@ async function seedRecords(): Promise<Seed> {
   const frame = `${report.id}/${randomUUID()}.jpg`;
   await store.writeBuffer(frame, PNG);
   await db.insert(reportAttachments).values({ ...attachment, kind: 'frame', mime: 'image/jpeg', fileName: 'frame.jpg', storageKey: frame, sourceId: video!.id, atMs: 1000 });
-  return { rule: rule.id, file, sha: put.sha256, thought: thought.id, report: report.id, photo, audio, document, video: video!.id, message: message.id };
+  return {
+    rule: rule.id, file, sha, othersha, thought: thought.id, thoughtref: refOf(thought.id), report: report.id, photo, audio, document,
+    video: video!.id, message: message.id,
+  };
 }
 
 // ---------- The notes ----------
@@ -180,43 +196,52 @@ async function expectNotesUnknown(ids: NoteIds, secrets: string[], what: string,
 }
 
 /**
- * Arguments for every MCP tool. A new tool fails the test until it has some here; at least one probe of each must
- * succeed, because a call that only fails proves nothing.
+ * Arguments for every MCP tool. A new tool or a new parameter fails the test until it is here; at least one probe of
+ * each tool must succeed, because a call that only fails proves nothing. {thoughtref} is the short reference that would
+ * turn ambiguous if the notes were looked up.
  */
 const PROBES: Record<string, object[]> = {
   list_projects: [{}],
-  recall: [{ project: 'demo' }, { project: 'demo', include_state: false }, { project: 'global' }, { project: WORD }],
+  recall: [{ project: 'demo' }, { project: 'demo', agent: 'demo-agent' }, { project: 'demo', include_state: false }, { project: 'global' }, { project: WORD }],
   search: [
     { query: WORD }, { query: WORD, project: 'demo' }, { query: WORD, kind: 'rule' }, { query: WORD, include_deprecated: true, limit: 50 }, { query: NOTE },
   ],
   get: [
-    ...['{rule}', '{file}', '{thought}', '{report}', '{photo}', '{audio}', '{document}', '{video}', '{message}'].map((id) => ({ id })),
+    ...['{rule}', '{file}', '{thought}', '{thoughtref}', '{report}', '{photo}', '{audio}', '{document}', '{video}', '{message}'].map((id) => ({ id })),
     { id: `tabula:${WORD}` }, { id: NOTE },
   ],
   list_files: [{ project: 'demo' }],
-  read_file: [{ project: 'demo', path: FILE }, { project: 'demo', path: FILE, history: true }, { project: 'demo', path: WORD }],
-  find_thoughts: [{}, { query: WORD }, { tag: WORD }, { playbooks: true }, { query: NOTE }],
-  list_reports: [{}, { query: WORD, status: 'all' }, { project: 'demo' }, { project: 'none' }, { query: NOTE }],
+  read_file: [
+    { project: 'demo', path: FILE }, { project: 'demo', path: FILE, offset: 2 }, { project: 'demo', path: FILE, version: 1 },
+    { project: 'demo', path: FILE, history: true }, { project: 'demo', path: WORD },
+  ],
+  find_thoughts: [{}, { query: WORD }, { tag: WORD }, { playbooks: true }, { limit: 1, offset: 1 }, { query: NOTE }],
+  list_reports: [{}, { query: WORD, status: 'all' }, { project: 'demo' }, { project: 'none' }, { limit: 50 }, { query: NOTE }],
   get_report: [{ id: '{report}' }, { id: NOTE }],
   view_attachment: [{ id: '{photo}' }, { id: NOTE }],
-  get_transcript: [{ attachment_id: '{audio}' }, { attachment_id: NOTE }],
-  get_document: [{ attachment_id: '{document}' }, { attachment_id: NOTE }],
-  list_messages: [{ project: 'demo' }, { project: 'demo', status: 'all' }, { project: 'other', box: 'sent' }],
+  get_transcript: [{ attachment_id: '{audio}' }, { attachment_id: '{audio}', offset: 5 }, { attachment_id: NOTE }],
+  get_document: [{ attachment_id: '{document}' }, { attachment_id: '{document}', offset: 2 }, { attachment_id: NOTE }],
+  list_messages: [{ project: 'demo' }, { project: 'demo', status: 'all', limit: 50 }, { project: 'other', box: 'sent' }],
   get_message: [{ id: '{message}' }, { id: NOTE }],
 
   get_frame: [{ video_id: '{video}', at: 1 }, { video_id: NOTE, at: 1 }],
   remember: [
-    { project: 'global', kind: 'fact', title: WORD, body: WORD },
+    { project: 'global', kind: 'fact', title: WORD, body: WORD, tags: [WORD] },
     { project: 'global', kind: 'fact', title: WORD, body: WORD, supersedes_id: NOTE },
   ],
   deprecate: [{ id: '{rule}', reason: WORD }, { id: NOTE, reason: WORD }],
   setup_project: [{ id: WORD, name: WORD, description: WORD }, { id: 'demo' }],
-  write_file: [{ project: 'demo', path: `docs/new-${WORD}.md`, content: WORD }],
-  delete_file: [{ project: 'demo', path: FILE, base_sha256: '{sha}' }],
+  write_file: [{ project: 'demo', path: `docs/new-${WORD}.md`, content: WORD }, { project: 'demo', path: FILE, content: WORD, base_sha256: '{sha}' }],
+  delete_file: [{ project: 'demo', path: OTHER_FILE, base_sha256: '{othersha}' }],
   save_thought: [{ title: WORD, body: WORD, tags: [WORD], slug: WORD }],
-  update_thought: [{ id: '{thought}', append: WORD }, { id: NOTE, append: WORD }, { id: NOTE, archived: true }],
+  update_thought: [
+    { id: '{thought}', title: WORD, body: WORD, tags: [WORD], expected_version: 2 }, { id: '{thoughtref}', append: WORD },
+    { id: '{thoughtref}', slug: `${WORD}-2` }, { id: '{thoughtref}', archived: true }, { id: NOTE, append: WORD }, { id: NOTE, archived: true },
+  ],
   create_report: [{ project: 'demo', title: WORD, description: WORD }],
-  update_report: [{ id: '{report}', append_triage: WORD }, { id: NOTE, append_triage: WORD }],
+  update_report: [
+    { id: '{report}', title: WORD, triage: WORD, status: 'triaged', expected_version: 1 }, { id: '{report}', append_triage: WORD }, { id: NOTE, append_triage: WORD },
+  ],
   name_speakers: [{ attachment_id: '{audio}', names: { S1: WORD } }, { attachment_id: NOTE, names: { S1: WORD } }],
   edit_transcript: [
     { attachment_id: '{audio}', edits: [{ at: '0:12', from: WORD, to: 'droždie' }] },
@@ -224,10 +249,12 @@ const PROBES: Record<string, object[]> = {
   ],
   send_message: [
     { to: 'demo', from: 'other', type: 'request', title: WORD, body: WORD, related_to: '{message}' },
+    { to: 'demo', sender: WORD, type: 'report', title: WORD, body: WORD },
     { to: 'demo', from: 'other', type: 'request', title: WORD, body: WORD, related_to: NOTE },
   ],
   update_message: [
-    { id: '{message}', as_project: 'demo', expected_version: 1, reply: WORD, status: 'done' },
+    { id: '{message}', as_project: 'demo', expected_version: 1, reply: WORD, status: 'waiting', waiting_on: 'sender' },
+    { id: '{message}', as_project: 'demo', expected_version: 2, reply: WORD, status: 'done' },
     { id: NOTE, as_project: 'demo', expected_version: 1, reply: WORD, status: 'done' },
   ],
 };
@@ -252,6 +279,38 @@ async function introduction() {
   }
 }
 
+/** Every GET route of the APIs, as registered: the tree of printRoutes, where a line continues the path of its parent. */
+function apiGetRoutes(): string[] {
+  const parents: string[] = [];
+  const routes: string[] = [];
+  for (const line of app.printRoutes({ method: 'GET', commonPrefix: false }).split('\n').filter((l) => l.trim())) {
+    const m = /^((?:│ {3}| {4})*)[├└]── (\S+)( \(GET\))?$/.exec(line);
+    if (!m) throw new Error(`printRoutes writes something else than this test reads: ${line}`);
+    const depth = m[1]!.length / 4;
+    parents[depth] = (depth ? parents[depth - 1]! : '') + m[2]!;
+    if (m[3]) routes.push(parents[depth]!);
+  }
+  return routes.filter((r) => /^\/(api|app-api|inbox-api)(\/|$)/.test(r)).sort();
+}
+
+/** The route that serves a URL: a fixed segment wins over a parameter, as in the router. */
+function routeOf(url: string, routes: string[]): string {
+  const path = url.split('?')[0]!;
+  const params = (route: string) => route.split(':').length;
+  const matching = routes.filter((r) => new RegExp(`^${r.replace(/[.*]/g, '\\$&').replace(/:\w+/g, '[^/]+')}$`).test(path));
+  const [route] = matching.sort((a, b) => params(a) - params(b));
+  if (!route) throw new Error(`no route serves ${url}`);
+  return route;
+}
+
+/** GET routes that give an app's token 403: only the person sees them. Checked in the test, with the live note's id. */
+const ONLY_THE_PERSON = [
+  '/api/private-notes', '/api/private-notes/', '/api/private-notes/:id', '/api/private-notes/:id/revisions', '/api/private-notes/:id/revisions/:version',
+  '/api/auth/me', '/api/security', '/api/message-tokens',
+];
+/** GET routes that exist only to answer 404 in the shape of their API. Checked in the test. */
+const NOTHING_THERE = ['/app-api', '/app-api/', '/app-api/*', '/inbox-api/v1', '/inbox-api/v1/', '/inbox-api/v1/*'];
+
 describe('private notes', () => {
   it('are out of reach of every MCP tool', async () => {
     const s = await seedRecords();
@@ -262,6 +321,12 @@ describe('private notes', () => {
       const told = await introduction();
       const names = told.tools.map((t) => t.name).sort();
       expect(Object.keys(PROBES).sort()).toEqual(names);
+      const unprobed = told.tools.flatMap((t) => {
+        // The model is added to every call that writes.
+        const sent = new Set([...PROBES[t.name]!.flatMap((args) => Object.keys(args)), ...(WRITES.has(t.name) ? ['model'] : [])]);
+        return Object.keys(t.inputSchema.properties ?? {}).filter((key) => !sent.has(key)).map((key) => `${t.name}.${key}`);
+      });
+      expect(unprobed, 'parameters without a probe').toEqual([]);
       // Tools are all there is to probe: no resources, prompts or completions.
       expect(Object.keys(told.capabilities ?? {})).toEqual(['tools']);
       expect(JSON.stringify(told)).not.toMatch(/private.?notes?|notes-api/i);
@@ -301,14 +366,16 @@ describe('private notes', () => {
         await expectNotesUnknown(ids, secrets, what, (ref) => call(tool, args, ref));
       }
       for (const { tool, args, what } of probes.filter((p) => WRITES.has(p.tool) && !usesNote(p.args))) {
-        expectNothingOfNotes(await call(tool, args), '', secrets, what);
+        const answer = await call(tool, args);
+        expect(answer, what).toContain('"isError":false');
+        expectNothingOfNotes(answer, '', secrets, what);
       }
       expect([...reached].sort()).toEqual(names);
       expect(await listNoteHeads(db)).toEqual(heads);
     } finally {
       await client.close();
     }
-  }, 120_000);
+  }, 240_000);
 
   it('are out of reach of every other API an app or an agent has', async () => {
     const s = await seedRecords();
@@ -323,9 +390,15 @@ describe('private notes', () => {
     const get = (as: string, headers: Record<string, string>, urls: string[]): Request[] => urls.map((url) => ({ as, headers, method: 'GET', url }));
     const API_READS = [
       `/api/search?q=${WORD}`, '/api/dashboard?tz=UTC', '/api/activity', '/api/activity?type=thoughts', '/api/recall/demo', '/api/projects',
-      '/api/projects/demo/files', `/api/projects/demo/files/content?path=${encodeURIComponent(FILE)}`,
-      `/api/thoughts?q=${WORD}`, '/api/thoughts?archived=all', '/api/thoughts/tags', '/api/thoughts/{thought}', `/api/memories?q=${WORD}`, '/api/memories?status=all',
-      '/api/memories/{rule}', `/api/reports?q=${WORD}`, '/api/reports?status=all', '/api/reports/counts', '/api/reports/{report}', '/api/messages', '/api/messages?status=all',
+      '/api/projects/demo/session-start', '/api/projects/demo/session-start?title=demo-agent', `/api/projects/demo/session-start?title=${WORD}`,
+      '/api/projects/demo/agents', '/api/projects/demo/snippet', '/api/projects/demo/sync-config', '/api/projects/demo/files',
+      `/api/projects/demo/files/content?path=${encodeURIComponent(FILE)}`, `/api/projects/demo/files/revisions?path=${encodeURIComponent(FILE)}`,
+      `/api/projects/demo/files/revisions/content?version=1&path=${encodeURIComponent(FILE)}`,
+      '/api/settings/copy-prompt', '/api/settings/tidy-prompt', '/api/settings/compact-prompt', '/api/transcription/status',
+      `/api/thoughts?q=${WORD}`, '/api/thoughts?archived=all', '/api/thoughts/tags', '/api/thoughts/{thought}', '/api/thoughts/{thought}/revisions',
+      `/api/memories?q=${WORD}`, '/api/memories?status=all',
+      '/api/memories/{rule}', '/api/memories/{rule}/chain', `/api/reports?q=${WORD}`, '/api/reports?status=all', '/api/reports/counts', '/api/reports/{report}',
+      '/api/reports/{report}/speaker-names', '/api/attachments/{document}/document', '/api/messages', '/api/messages?status=all',
       '/api/messages/counts', '/api/messages/groups', '/api/messages/{message}',
       // The thought whose id begins like a note's.
       '/api/resolve/{thoughtref}',
@@ -355,12 +428,11 @@ describe('private notes', () => {
     ];
 
     const nameOf = (r: Request) => `${r.method} ${r.url} (${r.as})`;
-    const values = { ...s, thoughtref: refOf(s.thought) };
     const ask = async (r: Request, note = ''): Promise<{ status: number; answer: string }> => {
-      const url = fill(r.url, Object.fromEntries(Object.entries({ ...values, note }).map(([k, v]) => [k, encodeURIComponent(v)])));
+      const url = fill(r.url, Object.fromEntries(Object.entries({ ...s, note }).map(([k, v]) => [k, encodeURIComponent(v)])));
       const res = await app.inject({
         method: r.method, url, headers: r.headers,
-        ...(r.payload && { payload: JSON.parse(fill(JSON.stringify(r.payload), { ...values, note })) as object }),
+        ...(r.payload && { payload: JSON.parse(fill(JSON.stringify(r.payload), { ...s, note })) as object }),
       });
       return { status: res.statusCode, answer: `${res.statusCode} ${stable(res.body)}` };
     };
@@ -378,10 +450,19 @@ describe('private notes', () => {
       return answers;
     };
 
+    // A new route fails here until it is asked above; a probe with a note's id alone does not count, it only gets errors.
+    const routes = apiGetRoutes();
+    const asked = reads.filter((r) => !r.url.includes(NOTE)).map((r) => routeOf(r.url, routes));
+    expect([...new Set([...asked, ...ONLY_THE_PERSON, ...NOTHING_THERE])].sort()).toEqual(routes);
+
     const before = await readAll();
     const secrets = await createNotes(ids, cookie);
     const heads = await listNoteHeads(db);
     expect(heads).toHaveLength(4);
+    const statusOf = async (route: string, token: string) =>
+      (await app.inject({ method: 'GET', url: route.replace(':id', ids.live).replace(':version', '1'), headers: bearer(token) })).statusCode;
+    for (const route of ONLY_THE_PERSON) expect(await statusOf(route, TEST_TOKEN), route).toBe(403);
+    for (const route of NOTHING_THERE) expect(await statusOf(route, route.startsWith('/app-api') ? appToken : inboxToken), route).toBe(404);
 
     const after = await readAll();
     for (const [i, { what, sent, answer }] of after.entries()) {
@@ -392,5 +473,5 @@ describe('private notes', () => {
       await expectNotesUnknown(ids, secrets, nameOf(r), async (ref) => (await ask(r, ref)).answer);
     }
     expect(await listNoteHeads(db)).toEqual(heads);
-  }, 120_000);
+  }, 240_000);
 });

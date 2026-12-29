@@ -78,6 +78,32 @@ describe('the OAuth resource notes', () => {
     expect(elsewhere.json()).toEqual({ error: 'invalid_target', error_description: expect.stringContaining('/notes-api') });
   });
 
+  it('is never swapped for another resource, nor another one for it', async () => {
+    const clientId = await registerClient(app);
+    const notesTarget = `${U}/notes-api`;
+    const exchange = (flow: Awaited<ReturnType<typeof obtainCode>>, resource: string) =>
+      form({
+        grant_type: 'authorization_code', code: flow.code, redirect_uri: flow.redirectUri, client_id: clientId, code_verifier: flow.pkce.verifier, resource,
+      });
+    const refused = (res: Awaited<ReturnType<typeof form>>, what: string) => {
+      expect(res.statusCode, what).toBe(400);
+      expect(res.json(), what).toEqual({ error: 'invalid_target', error_description: expect.any(String) });
+    };
+    for (const [path, scope] of [['mcp', 'mcp'], ['api', 'api'], ['app-api', 'app']] as const) {
+      const own = `${U}/${path}`;
+      const flow = await obtainCode(app, db, { clientId, query: { resource: own, scope: `${scope} offline_access` } });
+      refused(await exchange(flow, notesTarget), `${path} code`);
+      // The refusal spent nothing: the same code still works for its own resource.
+      const tokens = await exchange(flow, own);
+      expect(tokens.statusCode, path).toBe(200);
+      refused(
+        await form({ grant_type: 'refresh_token', refresh_token: tokens.json().refresh_token, client_id: clientId, resource: notesTarget }),
+        `${path} refresh token`,
+      );
+      refused(await exchange(await obtainCode(app, db, { clientId, query: NOTES_QUERY }), own), `notes code for ${path}`);
+    }
+  });
+
   it('lives with its connection: listed under Security and dead once revoked', async () => {
     const c = await connectNotes();
     const ui = { cookie: await signedInCookie(db), origin: U };

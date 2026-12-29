@@ -493,7 +493,7 @@ describe('permissions to add a passkey belong to a session (migration 0033)', ()
   });
 });
 
-describe('private notes (migration 0034)', () => {
+describe('private notes (migrations 0034 and 0035)', () => {
   it('leaves thoughts and connections as they were and refuses a tombstone that still holds something', async () => {
     const name = 'tabula_upgrade_private_notes';
     await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
@@ -533,6 +533,10 @@ describe('private notes (migration 0034)', () => {
       }
       await insert(tombstone);
       await insert(live);
+
+      // Migration 0035: a connection may be made for the notes.
+      await c`INSERT INTO oauth_connections (client_id, name, resource, scope, redirect_uri) VALUES (${app!.id}, 'a-notes-app', 'notes', 'notes', 'https://client.example.com/callback')`;
+      expect([...(await c`SELECT name FROM oauth_connections WHERE resource = 'notes'`)]).toEqual([{ name: 'a-notes-app' }]);
     } finally {
       await c.end();
       await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);

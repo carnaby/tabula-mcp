@@ -32,6 +32,8 @@ describe('noteTitle', () => {
   it('is at most 80 characters, the cut marked', () => {
     expect(noteTitle('a'.repeat(80))).toBe('a'.repeat(80));
     expect(noteTitle('a'.repeat(100))).toBe(`${'a'.repeat(79)}…`);
+    // no space before the mark
+    expect(noteTitle(`${'a'.repeat(77)}  ${'b'.repeat(20)}`)).toBe(`${'a'.repeat(77)}…`);
     // never half of a surrogate pair
     expect(noteTitle('🎉'.repeat(100))).toBe(`${'🎉'.repeat(79)}…`);
   });
@@ -73,6 +75,12 @@ describe('newNote', () => {
       archived: false,
     });
     expect(Date.parse(n.created!)).toBe(now.getTime());
+  });
+
+  it('writes an offset west of Greenwich that is no whole hour', () => {
+    const there = new Date(now);
+    there.getTimezoneOffset = () => 210;
+    expect(newNote('text', there).created).toBe('2026-12-29T09:12:05-03:30');
   });
 });
 

@@ -22,7 +22,7 @@ export function noteTitle(body: string): string {
     if (!title) continue;
     // By code points, so that the cut never leaves half of a surrogate pair.
     const chars = [...title];
-    return chars.length > TITLE_LENGTH ? `${chars.slice(0, TITLE_LENGTH - 1).join('')}…` : title;
+    return chars.length > TITLE_LENGTH ? `${chars.slice(0, TITLE_LENGTH - 1).join('').trimEnd()}…` : title;
   }
   return '';
 }

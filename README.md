@@ -574,7 +574,7 @@ pnpm dev:web                # only the UI; proxies /api, /mcp and the sign-in pa
 
 Nx passes the root `.env` to every task (dev, build, test) and expands `$` in its values; the tests do not depend on it.
 
-Passkeys need `TABULA_PUBLIC_URL` to be the address in the browser's address bar: `http://localhost:<PORT>` when the server serves the built UI, or the Vite address (e.g. `http://localhost:5173`) with `pnpm dev`, whose proxy passes the sign-in pages through. The same holds for every change the signed-in UI makes: the server accepts it only from that origin, so with the wrong address sign-in fails and saving is refused. Chrome DevTools → *WebAuthn* gives a virtual authenticator. `pnpm --filter @tabula/server test:browser` runs the headless-browser tests (Chrome and `pnpm build` needed; not part of `pnpm test`).
+Passkeys need `TABULA_PUBLIC_URL` to be the address in the browser's address bar: `http://localhost:<PORT>` when the server serves the built UI, or the Vite address (e.g. `http://localhost:5173`) with `pnpm dev`, whose proxy passes the sign-in pages through. The same holds for every change the signed-in UI makes: the server accepts it only from that origin, so with the wrong address sign-in fails and saving is refused. Chrome DevTools → *WebAuthn* gives a virtual authenticator. `pnpm --filter @tabula/server test:browser` runs the headless-browser tests (Chrome and `pnpm build` needed; not part of `pnpm test`, but CI runs them before it publishes an image).
 
 A `502 Bad Gateway` on `/api` in the browser means the server isn't running — usually because the database isn't. After changing `packages/shared`, restart `pnpm dev` (the server and the UI use its build).
 

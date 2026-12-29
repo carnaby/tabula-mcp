@@ -1,8 +1,8 @@
 import { DrizzleQueryError } from 'drizzle-orm';
 
-export type ErrorCode = 'bad_request' | 'forbidden' | 'not_found' | 'conflict' | 'too_large' | 'unavailable';
+export type ErrorCode = 'bad_request' | 'forbidden' | 'not_found' | 'gone' | 'conflict' | 'too_large' | 'unavailable';
 
-const STATUS: Record<ErrorCode, number> = { bad_request: 400, forbidden: 403, not_found: 404, conflict: 409, too_large: 413, unavailable: 503 };
+const STATUS: Record<ErrorCode, number> = { bad_request: 400, forbidden: 403, not_found: 404, gone: 410, conflict: 409, too_large: 413, unavailable: 503 };
 
 export class DomainError extends Error {
   constructor(readonly code: ErrorCode, message: string) {
@@ -17,6 +17,8 @@ export class DomainError extends Error {
 export const badRequest = (m: string) => new DomainError('bad_request', m);
 export const forbidden = (m: string) => new DomainError('forbidden', m);
 export const notFound = (m: string) => new DomainError('not_found', m);
+/** The record existed and was deleted for good: unlike not_found, no write can bring it back. */
+export const gone = (m: string) => new DomainError('gone', m);
 export const conflict = (m: string) => new DomainError('conflict', m);
 export const tooLarge = (m: string) => new DomainError('too_large', m);
 export const unavailable = (m: string) => new DomainError('unavailable', m);

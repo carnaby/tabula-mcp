@@ -690,3 +690,49 @@ export const uiSessions = pgTable(
   },
   (t) => [uniqueIndex('ui_sessions_sha256_idx').on(t.tokenSha256)],
 );
+
+/**
+ * The owner's private notes. Agents never reach them: no search, recall or reference includes this table. The client
+ * that creates a note chooses its id. A deleted note stays as a tombstone, so that no client brings it back.
+ */
+export const privateNotes = pgTable(
+  'private_notes',
+  {
+    id: uuid('id').primaryKey(),
+    name: text('name'),
+    body: text('body'),
+    /** Lines a client keeps with the note and Tabula does not interpret; '' for none. */
+    extra: text('extra'),
+    /** As the client wrote it, not parsed: people edit it by hand. */
+    created: text('created'),
+    /** Milliseconds since 1970, by the clock of whoever changed the note. */
+    changedAt: bigint('changed_at', { mode: 'number' }),
+    pinned: boolean('pinned').notNull().default(false),
+    archived: boolean('archived').notNull().default(false),
+    version: integer('version').notNull(),
+    /** Random and new with every version: a write names the rev it is based on. */
+    rev: text('rev').notNull(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (t) => [
+    check('private_notes_tombstone', sql`CASE WHEN ${t.deletedAt} IS NULL
+      THEN ${t.name} IS NOT NULL AND ${t.body} IS NOT NULL AND ${t.extra} IS NOT NULL AND ${t.changedAt} IS NOT NULL
+      ELSE ${t.name} IS NULL AND ${t.body} IS NULL AND ${t.extra} IS NULL AND ${t.created} IS NULL AND ${t.changedAt} IS NULL
+        AND NOT ${t.pinned} AND NOT ${t.archived} END`),
+  ],
+);
+
+/** Earlier texts of a private note (the last 20 are kept). Versions have gaps: only a change of the text stores one. */
+export const privateNoteRevisions = pgTable(
+  'private_note_revisions',
+  {
+    noteId: uuid('note_id')
+      .notNull()
+      .references(() => privateNotes.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    body: text('body').notNull(),
+    extra: text('extra').notNull(),
+    changedAt: bigint('changed_at', { mode: 'number' }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.noteId, t.version] })],
+);

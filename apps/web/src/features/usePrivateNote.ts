@@ -7,7 +7,12 @@ import type { PrivateNote } from '../types';
 import { useConfirm, useToast } from '../ui';
 
 /** Typed text with the version it was started from. Only that rev may be overwritten without asking. */
-type Draft = { text: string; base: string; rev: string | null };
+type Draft = {
+  text: string;
+  /** What the text is compared with to see whether it is unsaved; null when the note is gone, and then it always is. */
+  base: string | null;
+  rev: string | null;
+};
 /** A new note on its way to the server. */
 type Attempt = { id: string; fields: NoteFields };
 type State = {
@@ -38,7 +43,7 @@ const reason = (e: unknown) => (hasStatus(e, 413) ? 'a note can have at most 1 M
 
 const startDraft = (note: PrivateNote | null): Draft => ({ text: note?.body ?? '', base: note?.body ?? '', rev: note?.rev ?? null });
 /** Compared as it would be saved, so opening a note with CRLF line endings is not a change. */
-const isDirty = (d: Draft | null) => !!d && normalizeNoteText(d.text) !== normalizeNoteText(d.base);
+const isDirty = (d: Draft | null) => !!d && (d.base === null || normalizeNoteText(d.text) !== normalizeNoteText(d.base));
 
 const put = async (id: string, fields: NoteFields, baseRev: string | null): Promise<PrivateNote> => ({
   ...fields, id, ...(await api.putPrivateNote(id, fields, baseRev)),
@@ -90,11 +95,12 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
 
   /**
    * The note is gone with all its earlier versions, so the text in the editor may be its last copy, typed or not. It
-   * stays, and with an empty base all of it counts as unsaved: every way out asks first.
+   * stays and counts as unsaved whatever is typed or undone, a cleared editor too (undo brings the text back): every way
+   * out asks first.
    */
   const deletedElsewhere = useCallback(() => {
     const { draft } = ref.current;
-    update(draft ? { warning: 'deleted', draft: { ...draft, base: '' } } : { gone: true });
+    update(draft ? { warning: 'deleted', error: '', draft: { ...draft, base: null } } : { gone: true });
   }, [update]);
 
   /** Shows the current version after a 409; false when it could not be loaded. */
@@ -284,11 +290,13 @@ export function usePrivateNote(initial: PrivateNote | null, routeId: string) {
           notify(reason(e), { tone: 'danger' });
           return;
         }
+        const current = await reload(note.id);
+        // Left meanwhile, so there is no page to ask again on.
         if (!mounted.current) {
           notify(NOTHING_DONE, { tone: 'danger' });
           return;
         }
-        if (!(await reload(note.id)) || !mounted.current) return;
+        if (!current) return;
       } finally {
         update({ busy: null });
       }

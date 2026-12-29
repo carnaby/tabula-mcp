@@ -59,23 +59,25 @@ describe('authentication', () => {
   describe('isolation of credentials and resources', () => {
     const MCP_HEADERS = { accept: 'application/json, text/event-stream', 'content-type': 'application/json' };
     const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } } };
-    type Credential = 'app' | 'mcp' | 'api' | 'inbox' | 'session';
-    type Target = '/app-api' | '/api' | '/mcp' | '/inbox-api';
+    type Credential = 'app' | 'mcp' | 'api' | 'notes' | 'inbox' | 'session';
+    type Target = '/app-api' | '/api' | '/mcp' | '/notes-api' | '/inbox-api';
     /** What each credential opens; every other cell of the matrix is 401. */
-    const OPENS: Record<Credential, Target> = { app: '/app-api', mcp: '/mcp', api: '/api', inbox: '/inbox-api', session: '/api' };
-    const TARGETS: Target[] = ['/app-api', '/api', '/mcp', '/inbox-api'];
+    const OPENS: Record<Credential, Target> = { app: '/app-api', mcp: '/mcp', api: '/api', notes: '/notes-api', inbox: '/inbox-api', session: '/api' };
+    const TARGETS: Target[] = ['/app-api', '/api', '/mcp', '/notes-api', '/inbox-api'];
     let inboxToken = '';
+    let notesToken = '';
     let cookie = '';
     beforeEach(async () => {
       await seedProject(db, 'beta');
       inboxToken = (await createMessageToken(db, { projectId: 'beta', name: 'reader' })).value;
+      notesToken = (await issueTestAccessToken(db, { resource: 'notes' })).value;
       cookie = await signedInCookie(db);
     });
     const credential = (c: Credential): Record<string, string> =>
-      c === 'session' ? { cookie } : bearer({ app: TEST_APP_TOKEN, mcp: TEST_MCP_TOKEN, api: TEST_TOKEN, inbox: inboxToken }[c]);
+      c === 'session' ? { cookie } : bearer({ app: TEST_APP_TOKEN, mcp: TEST_MCP_TOKEN, api: TEST_TOKEN, notes: notesToken, inbox: inboxToken }[c]);
     const call = (t: Target, headers: Record<string, string>) => {
       if (t === '/mcp') return app.inject({ method: 'POST', url: '/mcp', headers: { ...MCP_HEADERS, ...headers }, payload: init });
-      const url = { '/app-api': '/app-api/v1/projects', '/api': '/api/projects', '/inbox-api': '/inbox-api/v1/messages' }[t];
+      const url = { '/app-api': '/app-api/v1/projects', '/api': '/api/projects', '/notes-api': '/notes-api/v1/notes', '/inbox-api': '/inbox-api/v1/messages' }[t];
       return app.inject({ method: 'GET', url, headers });
     };
 

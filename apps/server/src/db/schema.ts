@@ -501,7 +501,7 @@ export const messageTokens = pgTable(
   (t) => [uniqueIndex('message_tokens_sha256_idx').on(t.tokenSha256)],
 );
 
-export const oauthResource = pgEnum('oauth_resource', ['mcp', 'api', 'app']);
+export const oauthResource = pgEnum('oauth_resource', ['mcp', 'api', 'app', 'notes']);
 
 /** Clients that registered themselves (RFC 7591). Public clients: no secret. Unapproved ones are swept after 24 h. */
 export const oauthClients = pgTable('oauth_clients', {
@@ -579,7 +579,7 @@ export const oauthAccessTokens = pgTable(
   {
     hash: text('hash').primaryKey(),
     connectionId: uuid('connection_id').notNull().references(() => oauthConnections.id, { onDelete: 'cascade' }),
-    /** The audience: a token opens only the resource it was issued for (/mcp, /api or /app-api). */
+    /** The audience: a token opens only the resource it was issued for (/mcp, /api, /app-api or /notes-api). */
     resource: oauthResource('resource').notNull(),
     /** What the token may do: its connection's scope, or the narrower one a refresh asked for (always with the resource's own). */
     scope: text('scope').notNull(),

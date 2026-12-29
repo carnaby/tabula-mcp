@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { authSettings, resourceKindOf } from '../../src/auth/settings.js';
 
 describe('authSettings', () => {
-  it('derives the issuer, all three resources, the RP ID and a __Host- cookie for https', () => {
+  it('derives the issuer, all four resources, the RP ID and a __Host- cookie for https', () => {
     expect(authSettings({ publicUrl: 'https://tabula.example.com' })).toEqual({
       issuer: 'https://tabula.example.com',
-      resources: { mcp: 'https://tabula.example.com/mcp', api: 'https://tabula.example.com/api', app: 'https://tabula.example.com/app-api' },
+      resources: {
+        mcp: 'https://tabula.example.com/mcp', api: 'https://tabula.example.com/api', app: 'https://tabula.example.com/app-api',
+        notes: 'https://tabula.example.com/notes-api',
+      },
       rpId: 'tabula.example.com',
       cookie: { name: '__Host-tabula_session', secure: true },
     });
@@ -21,6 +24,8 @@ describe('authSettings', () => {
     expect(resourceKindOf(auth, 'https://tabula.example.com/mcp')).toBe('mcp');
     expect(resourceKindOf(auth, 'https://tabula.example.com/api')).toBe('api');
     expect(resourceKindOf(auth, 'https://tabula.example.com/app-api')).toBe('app');
+    expect(resourceKindOf(auth, 'https://tabula.example.com/notes-api')).toBe('notes');
+    expect(resourceKindOf(auth, 'https://tabula.example.com/notes')).toBeNull();
     expect(resourceKindOf(auth, 'https://tabula.example.com/app')).toBeNull();
     expect(resourceKindOf(auth, 'https://tabula.example.com/mcp/')).toBeNull();
     expect(resourceKindOf(auth, 'https://other.example.com/mcp')).toBeNull();

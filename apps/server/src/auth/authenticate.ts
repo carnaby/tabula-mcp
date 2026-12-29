@@ -14,7 +14,7 @@ export type Principal =
 
 declare module 'fastify' {
   interface FastifyRequest {
-    /** Set by apiAuth / mcpAuth / appAuth; null on routes that do not authenticate. */
+    /** Set by apiAuth / mcpAuth / appAuth / notesAuth; null on routes that do not authenticate. */
     principal: Principal | null;
   }
 }
@@ -96,22 +96,27 @@ export function mcpAuth(ctx: AuthContext) {
 }
 
 /**
- * /app-api: an OAuth token issued for /app-api and nothing else — no session cookie, no token of another resource, no
- * Inbox token (App API spec §2). Answers in the App API's error shape.
+ * An API for apps only: an OAuth token issued for this very resource and nothing else — no session cookie, no token of
+ * another resource, no Inbox token (App API spec §2). Answers in the error shape of these APIs.
  */
-export function appAuth(ctx: AuthContext) {
+function tokenOnlyAuth(ctx: AuthContext, kind: 'app' | 'notes') {
   return async (req: FastifyRequest, reply: FastifyReply) => {
     const bearer = bearerToken(req);
-    const p = bearer === undefined ? null : await fromBearer(ctx, bearer, 'app');
+    const p = bearer === undefined ? null : await fromBearer(ctx, bearer, kind);
     if (!p) {
       return reply
         .code(401)
-        .header('WWW-Authenticate', challenge(ctx.auth, 'app', bearer !== undefined))
-        .send({ error: 'unauthorized', message: "send an OAuth access token issued for this server's /app-api" });
+        .header('WWW-Authenticate', challenge(ctx.auth, kind, bearer !== undefined))
+        .send({ error: 'unauthorized', message: `send an OAuth access token issued for this server's /${RESOURCE_PATHS[kind]}` });
     }
     req.principal = p;
   };
 }
+
+/** /app-api, for apps that write on the owner's behalf. */
+export const appAuth = (ctx: AuthContext) => tokenOnlyAuth(ctx, 'app');
+/** /notes-api, for a notes app that syncs private notes. */
+export const notesAuth = (ctx: AuthContext) => tokenOnlyAuth(ctx, 'notes');
 
 /** Security settings and sign-out belong to the person's web session, never to an app. */
 export async function requirePerson(req: FastifyRequest, reply: FastifyReply) {

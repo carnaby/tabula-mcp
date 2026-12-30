@@ -503,6 +503,13 @@ describe('a token that may close what it took on', () => {
     expect((await patch({ expected_version: 2, reply: 'A remark' })).json()).toMatchObject({ status: 'in_progress', version: 3 });
   });
 
+  it('learns with a 403 that another agent took the approved work first', async () => {
+    await approveMessage(db, message.id, { expectedVersion: 1, reply: null, passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    await updateMessage(db, message.id, { expectedVersion: 2, status: 'in_progress' }, full);
+    expect((await patch({ expected_version: 2, status: 'in_progress' })).statusCode).toBe(403);
+    expect((await patch({ expected_version: 2, status: 'in_progress' }, token)).statusCode).toBe(409);
+  });
+
   it('closes what an earlier token with the same name took on', async () => {
     const [old] = (await listMessageTokens(db)).filter((t) => t.name === 'closer');
     await patch({ expected_version: 1, status: 'in_progress' });

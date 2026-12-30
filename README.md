@@ -240,7 +240,7 @@ After a `PATCH`, store the `version` from its response: your own reply raises `v
 
 To send a person to the web UI, link to `https://tabula.example.com/#/inbox/<id>` for one message (the full `id`, not the short reference) or to `https://tabula.example.com/#/` for *Waiting for you*; both survive signing in. A reply is at most 20 000 characters and the request body at most 128 KiB.
 
-An automated reader acts on the status `approved` and nothing else: it starts an agent and does not change the status, so a request whose agent did not start stays approved. The agent first sets `in_progress` with the `version` it read as `expected_version`. Any answer other than success means do not start and read the message again: 403 when the approval was withdrawn or the message closed, 409 when it changed otherwise, for example because another agent took it. Then it does what `approval` covers.
+An automated reader acts on the status `approved` and nothing else: it starts an agent and does not change the status, so a request whose agent did not start stays approved. The agent first sets `in_progress` with the `version` it read as `expected_version`. Any answer other than success means do not start and read the message again: 403 when the approval was withdrawn, the message closed or, for a token with *May mark Done*, another agent took it; 409 when it changed otherwise, for example because another agent took it and the token has no *May mark Done*. Then it does what `approval` covers.
 
 | Status | When |
 |---|---|

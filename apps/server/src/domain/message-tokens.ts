@@ -75,10 +75,14 @@ export async function createMessageToken(
 }
 
 export async function listMessageTokens(db: Db): Promise<MessageTokenView[]> {
-  const [tokens, links] = await Promise.all([
-    db.select().from(messageTokens).orderBy(desc(messageTokens.createdAt)),
-    db.select().from(messageTokenProjects).orderBy(asc(messageTokenProjects.projectId)),
-  ]);
+  // One moment for both: a token issued between two reads would show up without its projects.
+  const [tokens, links] = await db.transaction(
+    async (tx) => [
+      await tx.select().from(messageTokens).orderBy(desc(messageTokens.createdAt)),
+      await tx.select().from(messageTokenProjects).orderBy(asc(messageTokenProjects.projectId)),
+    ] as const,
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
   const byToken = new Map<string, string[]>();
   for (const l of links) byToken.set(l.tokenId, [...(byToken.get(l.tokenId) ?? []), l.projectId]);
   return tokens.map((t) => view(t, byToken.get(t.id) ?? []));

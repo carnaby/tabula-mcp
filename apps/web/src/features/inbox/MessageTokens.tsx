@@ -60,7 +60,7 @@ export function MessageTokens({ projects }: { projects: Project[] | undefined })
     } catch (e) {
       if (needsFreshAuth(e)) {
         saveDraft({ ...draft, projects: picked });
-        await askFreshAuth('Creating an Inbox token');
+        if (!(await askFreshAuth('Creating an Inbox token'))) dropDraft();
       } else notify((e as Error).message, { tone: 'danger' });
     } finally {
       setBusy(false);

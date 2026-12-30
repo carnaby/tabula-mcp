@@ -409,6 +409,45 @@ describe('a token for several projects', () => {
     expect(await getMessage(db, toGamma.id)).toMatchObject({ version: 1 });
   });
 
+  it.each([
+    ['done', { status: 'done', reply: 'x' }],
+    ['approved', { status: 'approved' }],
+    ['in_progress', { status: 'in_progress' }],
+  ])('answers 404 to %s on a message of another project, whatever its state, also with the right to close', async (_name, change) => {
+    const { value } = await createMessageToken(db, { projects: ['alpha', 'beta'], name: 'closing', canClose: true });
+    const other = { source: 'agent', label: 'other-agent', access: 'full' } as const;
+    const [fresh, taken, closed] = [await send('gamma', 'alpha'), await send('gamma', 'alpha'), await send('gamma', 'alpha')];
+    await updateMessage(db, taken.id, { expectedVersion: 1, status: 'in_progress' }, other);
+    await updateMessage(db, closed.id, { expectedVersion: 1, status: 'done' }, other);
+    const answer = async (id: string) => {
+      const res = await call('PATCH', `${base}/${id}`, { expected_version: 1, ...change }, value);
+      return { code: res.statusCode, body: res.body.replaceAll(id, 'ID') };
+    };
+    const missing = await answer('00000000-0000-4000-8000-000000000000');
+    expect(missing.code).toBe(404);
+    for (const m of [fresh, taken, closed]) expect(await answer(m.id)).toEqual(missing);
+  });
+
+  it('does not wait for the lock on a message of another project', { timeout: 10_000 }, async () => {
+    const foreign = await send('gamma', 'alpha');
+    const locker = postgres(inject('databaseUrl'), { max: 1, onnotice: () => {} });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending: ReturnType<typeof call> | undefined;
+    try {
+      await locker`BEGIN`;
+      await locker`SELECT id FROM messages WHERE id = ${foreign.id} FOR UPDATE`;
+      pending = call('PATCH', `${base}/${foreign.id}`, { expected_version: 1, reply: 'Hi' }, several);
+      const blocked = new Promise<'blocked'>((resolve) => (timer = setTimeout(() => resolve('blocked'), 5000)));
+      const res = await Promise.race([pending, blocked]);
+      expect(res === 'blocked' ? res : res.statusCode).toBe(404);
+    } finally {
+      clearTimeout(timer);
+      await locker`ROLLBACK`;
+      await locker.end();
+      await pending;
+    }
+  });
+
   it('answers a new message and hands it to the author in one change, and the approval names that version', async () => {
     const res = await call('PATCH', `${base}/${message.id}`, { expected_version: 1, reply: '  Findings\n', status: 'waiting', waiting_on: 'author' }, several);
     expect(res.json()).toMatchObject({ status: 'waiting', waiting_on: 'author', version: 2 });

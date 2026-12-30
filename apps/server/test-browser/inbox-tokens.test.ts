@@ -60,6 +60,12 @@ describe('creating an Inbox token in a real browser', () => {
     // Global is not a project a token can open.
     expect(await page.$$eval('.message-tokens fieldset label', (els) => els.map((e) => e.textContent))).toEqual(['alpha', 'beta', 'gamma']);
 
+    // Changing one's mind about the check leaves nothing behind for a later visit.
+    await click('Create token');
+    await click('Cancel');
+    await expect.poll(() => page.evaluate(() => sessionStorage.length), { timeout: 15_000 }).toBe(0);
+    expect(await form()).toEqual(filled);
+
     await click('Create token');
     await Promise.all([page.waitForNavigation(), click('Continue')]);
     await page.waitForSelector('.message-tokens fieldset label', { timeout: 30_000 });

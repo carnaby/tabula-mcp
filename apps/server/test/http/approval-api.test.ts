@@ -211,7 +211,7 @@ describe('who may approve', () => {
     ['no session', 401, () => ({})],
     ['an App API token', 401, () => bearer(TEST_APP_TOKEN)],
     ['an MCP token', 401, () => bearer(TEST_MCP_TOKEN)],
-    ['an Inbox token', 401, async () => bearer((await createMessageToken(db, { projectId: 'beta', name: 'reader' })).value)],
+    ['an Inbox token', 401, async () => bearer((await createMessageToken(db, { projects: ['beta'], name: 'reader' })).value)],
     ['an OAuth token for /api', 403, () => bearer(TEST_TOKEN)],
     ['another site', 403, () => ({ cookie, origin: 'https://evil.example' })],
   ];

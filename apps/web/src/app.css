@@ -1027,6 +1027,9 @@ span.transcript__time { color: var(--text-subtle); }
 .message-reply { display: grid; gap: 12px; padding: 16px; }
 .message-reply__actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .message-tokens { display: grid; gap: 12px; padding: 16px; }
+.message-tokens__projects { display: flex; flex-wrap: wrap; gap: 8px 16px; min-width: 0; margin: 0; padding: 0; border: 0; font-size: var(--text-sm); }
+.message-tokens__projects legend { padding: 0 0 6px; font-weight: 600; }
+.message-tokens__projects label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; cursor: pointer; }
 .message-tokens__form { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
 .message-tokens__row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--text-sm); }
 .message-tokens__value { overflow-wrap: anywhere; }

@@ -11,7 +11,7 @@ import { seedProject, useTestDb } from '../helpers.js';
 const db = useTestDb();
 const editor = { source: 'agent' as const, label: 'test-agent' };
 const full: MessageActor = { source: 'agent', label: 'test-agent', access: 'full' };
-const narrow: MessageActor = { source: 'agent', label: 'token:reader', access: 'inbox', project: 'beta' };
+const narrow: MessageActor = { source: 'agent', label: 'token:reader', access: 'inbox', projects: ['beta'], canClose: false };
 const NUL = String.fromCharCode(0);
 /** Runs `fn` with this process's clock a year ahead, so that anything taking its time from the process instead of the database shows. */
 async function withClockAhead<T>(fn: () => Promise<T>): Promise<T> {
@@ -442,7 +442,7 @@ describe('approval', () => {
     expect((await pageMessages(db, { status: 'archive' })).total).toBe(0);
     expect(await messageCounts(db)).toEqual({ open: 1, waiting_author: 0 });
     expect((await listMessageHeaders(db, { waitingOn: 'author', limit: 10 })).items).toEqual([]);
-    expect((await inboxFeed(db, 'beta')).items.map((x) => x.id)).toEqual([m.id]);
+    expect((await inboxFeed(db, ['beta'])).items.map((x) => x.id)).toEqual([m.id]);
     await expect(move(m, { status: 'done' }, narrow)).rejects.toMatchObject({ code: 'forbidden' });
     expect(await move(m, { status: 'in_progress' }, narrow)).toMatchObject({ status: 'in_progress' });
   });
@@ -470,11 +470,11 @@ describe('reading', () => {
 
   it('reads nothing of another project for a reader bound to one', async () => {
     const m = await send();
-    expect(await readMessage(db, m.id, 'beta')).toMatchObject({ id: m.id });
+    expect(await readMessage(db, m.id, ['beta'])).toMatchObject({ id: m.id });
     const missing = { code: 'not_found', message: `message ${m.id} does not exist` };
-    await expect(readMessage(db, m.id, 'alpha')).rejects.toMatchObject(missing);
+    await expect(readMessage(db, m.id, ['alpha'])).rejects.toMatchObject(missing);
     await deleteMessage(db, m.id);
-    await expect(readMessage(db, m.id, 'beta')).rejects.toMatchObject(missing);
+    await expect(readMessage(db, m.id, ['beta'])).rejects.toMatchObject(missing);
   });
 
   it('lists open messages by default and closed ones in the archive', async () => {
@@ -513,7 +513,7 @@ describe('reading', () => {
     const b = await send({ title: 'B' });
     await send({ to: 'alpha', from: 'beta' });
     const realNow = Date.now();
-    const first = await withClockAhead(() => inboxFeed(db, 'beta'));
+    const first = await withClockAhead(() => inboxFeed(db, ['beta']));
     expect(first.items.map((m) => m.id)).toEqual([a.id, b.id]);
     expect(first.truncated).toBe(false);
     // The database clock, five seconds back; this process's clock is never read.
@@ -523,10 +523,10 @@ describe('reading', () => {
     // Backdated, so only the change itself can bring the message back into the feed.
     await db.update(messages).set({ updatedAt: new Date(Date.now() - 3_600_000) }).where(eq(messages.id, a.id));
     const since = new Date(Date.now() - 60_000);
-    expect((await inboxFeed(db, 'beta', since)).items.map((m) => m.id)).not.toContain(a.id);
+    expect((await inboxFeed(db, ['beta'], since)).items.map((m) => m.id)).not.toContain(a.id);
     await move((await getMessage(db, a.id))!, { reply: 'Changed' });
-    expect((await inboxFeed(db, 'beta', since)).items.map((m) => m.id)).toContain(a.id);
-    const none = await inboxFeed(db, 'beta', new Date(Date.now() + 60_000));
+    expect((await inboxFeed(db, ['beta'], since)).items.map((m) => m.id)).toContain(a.id);
+    const none = await inboxFeed(db, ['beta'], new Date(Date.now() + 60_000));
     expect(none.items).toEqual([]);
   });
 
@@ -534,14 +534,14 @@ describe('reading', () => {
     await db.insert(messages).values(Array.from({ length: 201 }, (_, i) => ({
       toProject: 'beta', fromProject: 'alpha', type: 'request' as const, title: `M${i}`, body: 'Text', source: 'agent' as const, createdBy: 'test',
     })));
-    const page = await inboxFeed(db, 'beta');
+    const page = await inboxFeed(db, ['beta']);
     expect(page.items).toHaveLength(200);
     expect(page.truncated).toBe(true);
     expect(page.nextSince.getTime()).toBe(page.items.at(-1)!.updatedAt.getTime());
     expect(page.nextCursor.id).toBe(page.items.at(-1)!.id);
     const all = await db.select().from(messages);
     expect(new Set(all.map((m) => m.updatedAt.getTime())).size).toBe(1);
-    const next = await inboxFeed(db, 'beta', page.nextCursor);
+    const next = await inboxFeed(db, ['beta'], page.nextCursor);
     expect(next.truncated).toBe(false);
     expect(next.items).toHaveLength(1);
     expect(new Set([...page.items, ...next.items].map((m) => m.id)).size).toBe(201);
@@ -559,7 +559,7 @@ describe('reading', () => {
     const cursors: FeedCursor[] = [];
     let from: Parameters<typeof inboxFeed>[2];
     for (let i = 0; i < 5; i += 1) {
-      const page = await inboxFeed(db, 'beta', from);
+      const page = await inboxFeed(db, ['beta'], from);
       seen.push(...page.items.map((m) => m.id));
       cursors.push(page.nextCursor);
       if (!page.truncated) break;

@@ -50,7 +50,7 @@ const listQuery = z
   .refine((q) => !(q.since && q.cursor), { error: 'pass since or cursor, not both' });
 
 /**
- * The API of a narrow token: the messages of one project and nothing else. It is registered next to the /api plugin, so
+ * The API of a narrow token: the messages of its projects and nothing else. It is registered next to the /api plugin, so
  * it does not inherit that plugin's authentication, and it accepts no other credential. Every other route accepts only
  * an OAuth access token or the session cookie, which is why a narrow token opens nothing there.
  */
@@ -88,7 +88,7 @@ export const inboxApiRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db }
 
   app.get('/messages', async (req) => {
     const q = parse(listQuery, req.query);
-    const feed = await inboxFeed(db, tokenOf(req).projectId, q.cursor ?? (q.since ? new Date(q.since) : undefined));
+    const feed = await inboxFeed(db, tokenOf(req).projects, q.cursor ?? (q.since ? new Date(q.since) : undefined));
     return {
       items: feed.items.map(messageSummaryView),
       next_since: feed.nextSince.toISOString(),
@@ -98,13 +98,15 @@ export const inboxApiRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db }
   });
 
   // A message of another project is answered exactly like one that does not exist.
-  app.get('/messages/:id', async (req) => readMessage(db, parse(idParams, req.params).id, tokenOf(req).projectId));
+  app.get('/messages/:id', async (req) => readMessage(db, parse(idParams, req.params).id, tokenOf(req).projects));
 
   app.patch('/messages/:id', { bodyLimit: BODY_LIMIT }, async (req) => {
     const { id } = parse(idParams, req.params);
     const token = tokenOf(req);
     const patch = toMessagePatch(parse(messagePatchBody, req.body));
-    const m = await updateMessage(db, id, patch, { source: 'agent', label: `token:${token.name}`, access: 'inbox', project: token.projectId });
+    const m = await updateMessage(db, id, patch, {
+      source: 'agent', label: `token:${token.name}`, access: 'inbox', projects: token.projects, canClose: token.canClose,
+    });
     return messageSummaryView(m);
   });
 };

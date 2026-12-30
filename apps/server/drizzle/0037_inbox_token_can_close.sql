@@ -1,0 +1,1 @@
+ALTER TABLE "message_tokens" ADD COLUMN "can_close" boolean DEFAULT false NOT NULL;

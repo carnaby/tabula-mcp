@@ -307,7 +307,7 @@ export type MessageDetail = MessageSummary & {
 };
 export type MessageCounts = { open: number; waiting_author: number };
 export type MessageGroup = { to: string; count: number; waiting_author: number; latest: MessageSummary };
-export type MessageToken = { id: string; project: string; name: string; created_at: string; last_used_at: string | null; revoked_at: string | null };
+export type MessageToken = { id: string; projects: string[]; name: string; can_close: boolean; created_at: string; last_used_at: string | null; revoked_at: string | null };
 export type MessagePatch = { expected_version: number; reply?: string; status?: MessageStatus; waiting_on?: MessageWaitingOn };
 
 export type SecurityOverview = {

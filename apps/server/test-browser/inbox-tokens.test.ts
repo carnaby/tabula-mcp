@@ -61,8 +61,7 @@ describe('creating an Inbox token in a real browser', () => {
     expect(await page.$$eval('.message-tokens fieldset label', (els) => els.map((e) => e.textContent))).toEqual(['alpha', 'beta', 'gamma']);
 
     await click('Create token');
-    await click('Continue');
-    await page.waitForNavigation();
+    await Promise.all([page.waitForNavigation(), click('Continue')]);
     await page.waitForSelector('.message-tokens fieldset label', { timeout: 30_000 });
     await expect.poll(form, { timeout: 15_000 }).toEqual(filled);
     expect(await listMessageTokens(db)).toEqual([]);

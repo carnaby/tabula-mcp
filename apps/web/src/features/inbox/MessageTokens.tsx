@@ -86,7 +86,7 @@ export function MessageTokens({ projects }: { projects: Project[] | undefined })
   return (
     <section className="t-card message-tokens" aria-labelledby="inbox-tokens">
       <h2 id="inbox-tokens">Inbox tokens</h2>
-      <p className="t-subtle">A token lists the open messages of the projects you choose and can read any message of those projects by its id. It can reply to open messages and set them In progress or Waiting. It opens nothing else in Tabula. The projects of a token cannot be changed later.</p>
+      <p className="t-subtle">A token lists the open messages of the projects you choose and can read any message of those projects by its id. It can reply to open messages and set them In progress or Waiting. It opens nothing else in Tabula. The projects of a token cannot be changed later; for others create a new token, and let its reader start without the old cursor.</p>
       <fieldset className="message-tokens__projects">
         <legend>Projects{picked.length > 0 && ` (${picked.length})`}</legend>
         {choices.map((id) => (

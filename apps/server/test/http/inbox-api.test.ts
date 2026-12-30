@@ -496,12 +496,31 @@ describe('a token that may close what it took on', () => {
   ])('does not close a message %s set to in progress', async (_name, actor) => {
     await updateMessage(db, message.id, { expectedVersion: 1, status: 'in_progress' }, actor);
     await refused(await patch({ expected_version: 2, status: 'done', reply: 'x' }));
+    // Nor does it take the work over on the way through waiting; a reply is still welcome.
+    const over = await patch({ expected_version: 2, status: 'waiting', waiting_on: 'sender' });
+    expect(over.statusCode).toBe(403);
+    expect(over.json()).toMatchObject({ message: 'this inbox token cannot change the status of work that it did not set to in_progress itself' });
+    expect((await patch({ expected_version: 2, reply: 'A remark' })).json()).toMatchObject({ status: 'in_progress', version: 3 });
+  });
+
+  it('closes what an earlier token with the same name took on', async () => {
+    const [old] = (await listMessageTokens(db)).filter((t) => t.name === 'closer');
+    await patch({ expected_version: 1, status: 'in_progress' });
+    await revokeMessageToken(db, old!.id);
+    const successor = (await createMessageToken(db, { projects: ['beta'], name: 'closer', canClose: true })).value;
+    expect((await patch({ expected_version: 2, status: 'done', reply: 'Finished' }, successor)).json()).toMatchObject({ status: 'done' });
+  });
+
+  it('leaves a token without the right to close as it was: it may still hand any open work back', async () => {
+    await updateMessage(db, message.id, { expectedVersion: 1, status: 'in_progress' }, full);
+    expect((await patch({ expected_version: 2, status: 'waiting', waiting_on: 'sender' }, token)).statusCode).toBe(200);
   });
 
   it('does not close a message another token took on, nor one that was taken over since', async () => {
     await patch({ expected_version: 1, status: 'in_progress' }, token);
     await refused(await patch({ expected_version: 2, status: 'done', reply: 'x' }));
-    await patch({ expected_version: 2, status: 'waiting', waiting_on: 'sender' });
+    expect((await patch({ expected_version: 2, status: 'waiting', waiting_on: 'sender' })).statusCode).toBe(403);
+    await patch({ expected_version: 2, status: 'waiting', waiting_on: 'sender' }, token);
     await patch({ expected_version: 3, status: 'in_progress' });
     await updateMessage(db, message.id, { expectedVersion: 4, status: 'waiting', waitingOn: 'sender' }, full);
     await updateMessage(db, message.id, { expectedVersion: 5, status: 'in_progress' }, full);

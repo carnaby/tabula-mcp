@@ -199,6 +199,10 @@ export async function updateMessage(db: Db, id: string, patch: MessagePatch, act
       if (closes && !(await tookOn(tx, cur, actor.label))) {
         throw forbidden('an inbox token can only close a message that it set to in_progress itself');
       }
+      // Otherwise it could take the work of another over (waiting, then in_progress) and close it after all.
+      if (actor.canClose && patch.status && cur.status === 'in_progress' && !(await tookOn(tx, cur, actor.label))) {
+        throw forbidden('this inbox token cannot change the status of work that it did not set to in_progress itself');
+      }
       // Only the author takes a message out of "waiting for the author"; until then a token can add a reply.
       if (patch.status && cur.status === 'waiting' && cur.waitingOn === 'author') {
         throw forbidden('an inbox token cannot change the status of a message waiting for the author');

@@ -29,10 +29,13 @@ export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 export type MessageWaitingOn = (typeof WAITING_ON)[number];
 export type MessageStatusFilter = MessageStatus | 'open' | 'archive' | 'all';
 
-/** Who changes a message. `inbox` is a narrow token, bound to the project it may read. */
+/**
+ * Who changes a message. `inbox` is a narrow token, bound to the projects it may read; `canClose` lets it close what
+ * it took on itself.
+ */
 export type MessageActor =
   | { source: 'agent' | 'human'; label: string; access: 'full'; model?: string | null }
-  | { source: 'agent'; label: string; access: 'inbox'; project: string; model?: string | null };
+  | { source: 'agent'; label: string; access: 'inbox'; projects: readonly string[]; canClose: boolean; model?: string | null };
 
 export type MessagePatch = {
   /** The version the writer read; any other current version is a conflict. */
@@ -139,12 +142,12 @@ export function normalizeReply(raw: string | undefined): string | null {
 
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
-/** The row locked for the rest of the transaction. With `project`, a message to another project does not exist. */
-async function lockMessage(tx: Tx, id: string, project?: string): Promise<Message> {
+/** The row locked for the rest of the transaction. With `projects`, a message to any other project does not exist. */
+async function lockMessage(tx: Tx, id: string, projects?: readonly string[]): Promise<Message> {
   const [row] = await tx
     .select()
     .from(messages)
-    .where(and(eq(messages.id, id), project === undefined ? undefined : eq(messages.toProject, project)))
+    .where(and(eq(messages.id, id), projects && inArray(messages.toProject, [...projects])))
     .for('update');
   if (!row) throw notFound(`message ${id} does not exist`);
   return row;
@@ -154,6 +157,16 @@ function assertVersion(m: Message, expectedVersion: number): void {
   if (expectedVersion !== m.version) {
     throw conflict(`message was changed meanwhile (now version ${m.version}, you read ${expectedVersion}). Read it again.`);
   }
+}
+
+/**
+ * Whether the message is in progress because this actor set it so last. The label identifies a token within a project:
+ * two active tokens of one project never share a name, and no app connection can have a colon in its name.
+ */
+async function tookOn(tx: Tx, m: Message, label: string): Promise<boolean> {
+  if (m.status !== 'in_progress') return false;
+  const last = (await listMessageEvents(tx, m.id)).findLast((e) => e.toStatus !== null);
+  return last?.toStatus === 'in_progress' && last.actor === label;
 }
 
 /** Writes the next version of a locked message together with its history entry. */
@@ -172,14 +185,20 @@ async function writeVersion(
 export async function updateMessage(db: Db, id: string, patch: MessagePatch, actor: MessageActor): Promise<Message> {
   const reply = normalizeReply(patch.reply);
   return db.transaction(async (tx) => {
-    // For a narrow token a message of another project is the same as no message. The project is in the locking select
+    // For a narrow token a message of another project is the same as no message. The projects are in the locking select
     // itself, so the token never waits on (and never learns from the wait about) a message it may not see.
-    const cur = await lockMessage(tx, id, actor.access === 'inbox' ? actor.project : undefined);
+    const cur = await lockMessage(tx, id, actor.access === 'inbox' ? actor.projects : undefined);
     if (patch.status === 'approved') throw forbidden('only the author approves, in the web UI with a passkey');
     const wasClosed = isClosed(cur.status);
     if (actor.access === 'inbox') {
       if (wasClosed) throw forbidden('a closed message cannot be changed with an inbox token');
-      if (patch.status && !INBOX_TOKEN_STATUSES.includes(patch.status)) throw forbidden('an inbox token can only set in_progress or waiting');
+      const closes = patch.status === 'done' && actor.canClose;
+      if (patch.status && !closes && !INBOX_TOKEN_STATUSES.includes(patch.status)) {
+        throw forbidden(`this inbox token can only set in_progress${actor.canClose ? ', waiting or done' : ' or waiting'}`);
+      }
+      if (closes && !(await tookOn(tx, cur, actor.label))) {
+        throw forbidden('an inbox token can only close a message that it set to in_progress itself');
+      }
       // Only the author takes a message out of "waiting for the author"; until then a token can add a reply.
       if (patch.status && cur.status === 'waiting' && cur.waitingOn === 'author') {
         throw forbidden('an inbox token cannot change the status of a message waiting for the author');
@@ -193,6 +212,7 @@ export async function updateMessage(db: Db, id: string, patch: MessagePatch, act
     if (cur.fromProject === null && patch.waitingOn === 'sender') {
       throw badRequest('this message has no sender project; use waiting_on "author"');
     }
+    if (patch.status === 'done' && actor.access === 'inbox' && !reply) throw badRequest('closing a message with an inbox token needs a reply with the result');
     if (patch.status === 'rejected' && !reply) throw badRequest('status rejected needs a reply with the reason');
     if (!patch.status && wasClosed) throw conflict('the message is closed; reopen it before replying');
     if (patch.status) {
@@ -361,9 +381,9 @@ export type FeedCursor = { t: string; id?: string; a?: string };
 const FEED_TIME_SQL = (col: SQL | typeof messages.updatedAt) =>
   sql<string>`to_char((${col}) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
-/** Open messages for one project, oldest change first. The caller passes `nextCursor` (or `nextSince`) to its next poll. */
+/** Open messages for the given projects together, oldest change first. The caller passes `nextCursor` (or `nextSince`) to its next poll. */
 export async function inboxFeed(
-  db: Db, project: string, from?: Date | FeedCursor,
+  db: Db, projects: readonly string[], from?: Date | FeedCursor,
 ): Promise<{ items: Message[]; nextSince: Date; nextCursor: FeedCursor; truncated: boolean }> {
   // The database clock, like updated_at (this server's clock may differ), read before the rows so that the overlap
   // never shrinks by the time the query takes. A cursor with an id continues a truncated run and keeps its anchor.
@@ -380,7 +400,7 @@ export async function inboxFeed(
   const rows = await db
     .select({ ...getTableColumns(messages), updatedAtExact: FEED_TIME_SQL(messages.updatedAt) })
     .from(messages)
-    .where(and(eq(messages.toProject, project), statusCondition('open'), start))
+    .where(and(inArray(messages.toProject, [...projects]), statusCondition('open'), start))
     .orderBy(asc(messages.updatedAt), asc(messages.id))
     .limit(FEED_LIMIT + 1);
   const truncated = rows.length > FEED_LIMIT;
@@ -513,13 +533,13 @@ export const messageDetailView = (m: Message, events: MessageEvent[]) => ({
 
 /**
  * A message with its text, history and approval, all as they were at one moment: a change between two reads would show an
- * approval next to the wrong status. With `project`, a message to another project does not exist.
+ * approval next to the wrong status. With `projects`, a message to any other project does not exist.
  */
-export const readMessage = (db: Db, id: string, project?: string): Promise<ReturnType<typeof messageDetailView>> =>
+export const readMessage = (db: Db, id: string, projects?: readonly string[]): Promise<ReturnType<typeof messageDetailView>> =>
   db.transaction(
     async (tx) => {
       const m = await requireMessage(tx, id);
-      if (project !== undefined && m.toProject !== project) throw notFound(`message ${id} does not exist`);
+      if (projects && !projects.includes(m.toProject)) throw notFound(`message ${id} does not exist`);
       return messageDetailView(m, await listMessageEvents(tx, id));
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },

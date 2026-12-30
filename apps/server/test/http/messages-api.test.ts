@@ -36,7 +36,7 @@ describe('/api/messages', () => {
   });
 
   it.each(['/api/messages', '/api/messages/counts', '/api/messages/groups', '/api/message-tokens'])('refuses a narrow token on %s', async (url) => {
-    const { value } = await createMessageToken(db, { projectId: 'beta', name: 'reader' });
+    const { value } = await createMessageToken(db, { projects: ['beta'], name: 'reader' });
     expect((await app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${value}` } })).statusCode).toBe(401);
   });
 
@@ -181,7 +181,7 @@ describe('/api/message-tokens', () => {
     ['DELETE', '/api/message-tokens/00000000-0000-4000-8000-000000000000'],
   ] as const)('is for the web session only: an /api OAuth token gets 403 on %s %s', async (method, url) => {
     const res = await app.inject({
-      method, url, headers: { authorization: `Bearer ${TEST_TOKEN}` }, ...(method === 'POST' && { payload: { project: 'beta', name: 'reader' } }),
+      method, url, headers: { authorization: `Bearer ${TEST_TOKEN}` }, ...(method === 'POST' && { payload: { projects: ['beta'], name: 'reader' } }),
     });
     expect(res.statusCode).toBe(403);
     expect(res.json()).toMatchObject({ error: 'forbidden' });
@@ -191,7 +191,7 @@ describe('/api/message-tokens', () => {
   it('needs a passkey check from the last 5 minutes to issue a token, but not to list or revoke', async () => {
     const stale = { cookie: await signedInCookie(db, { verifiedAgoMs: 10 * 60_000 }), origin: TEST_PUBLIC_URL };
     const create = (headers: Record<string, string>) =>
-      app.inject({ method: 'POST', url: '/api/message-tokens', headers, payload: { project: 'beta', name: 'reader' } });
+      app.inject({ method: 'POST', url: '/api/message-tokens', headers, payload: { projects: ['beta'], name: 'reader' } });
     const refused = await create(stale);
     expect(refused.statusCode).toBe(403);
     expect(refused.json()).toMatchObject({ error: 'fresh_auth_required' });
@@ -204,35 +204,54 @@ describe('/api/message-tokens', () => {
   });
 
   it('shows the value once and lists only the metadata', async () => {
-    const created = await call('POST', '/api/message-tokens', { project: 'beta', name: 'reader' });
+    const created = await call('POST', '/api/message-tokens', { projects: ['beta'], name: 'reader' });
     expect(created.statusCode).toBe(201);
     const { value, token } = created.json();
     expect(value).toMatch(/^tabula_inbox_/);
     const list = await call('GET', '/api/message-tokens');
-    expect(list.json()).toMatchObject([{ id: token.id, project: 'beta', name: 'reader', revoked_at: null }]);
+    expect(list.json()).toMatchObject([{ id: token.id, projects: ['beta'], name: 'reader', revoked_at: null }]);
     expect(list.body).not.toContain(value);
   });
 
   it('revokes a token and keeps its record', async () => {
-    const { token, value } = (await call('POST', '/api/message-tokens', { project: 'beta', name: 'reader' })).json();
+    const { token, value } = (await call('POST', '/api/message-tokens', { projects: ['beta'], name: 'reader' })).json();
     expect((await call('DELETE', `/api/message-tokens/${token.id}`)).json().revoked_at).toEqual(expect.any(String));
     expect((await app.inject({ method: 'GET', url: '/inbox-api/v1/messages', headers: { authorization: `Bearer ${value}` } })).statusCode).toBe(401);
     expect((await call('GET', '/api/message-tokens')).json()).toHaveLength(1);
   });
 
   it('refuses a second active token with the same name in one project, and allows it once the first is revoked', async () => {
-    const first = (await call('POST', '/api/message-tokens', { project: 'beta', name: 'reader' })).json();
-    const twin = await call('POST', '/api/message-tokens', { project: 'beta', name: 'reader' });
+    const first = (await call('POST', '/api/message-tokens', { projects: ['beta'], name: 'reader' })).json();
+    const twin = await call('POST', '/api/message-tokens', { projects: ['beta'], name: 'reader' });
     expect(twin.statusCode).toBe(409);
     expect(twin.json()).toMatchObject({ error: 'conflict', message: expect.stringMatching(/"beta" already has an active token named "reader"/) });
-    expect((await call('POST', '/api/message-tokens', { project: 'alpha', name: 'reader' })).statusCode).toBe(201);
+    expect((await call('POST', '/api/message-tokens', { projects: ['alpha'], name: 'reader' })).statusCode).toBe(201);
     await call('DELETE', `/api/message-tokens/${first.token.id}`);
-    expect((await call('POST', '/api/message-tokens', { project: 'beta', name: 'reader' })).statusCode).toBe(201);
+    expect((await call('POST', '/api/message-tokens', { projects: ['beta'], name: 'reader' })).statusCode).toBe(201);
     expect((await call('GET', '/api/message-tokens')).json()).toHaveLength(3);
   });
 
+  it('issues a token for several projects that may close messages, and lists both', async () => {
+    const created = await call('POST', '/api/message-tokens', { projects: ['beta', 'alpha'], name: 'runner', can_close: true });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().token).toMatchObject({ projects: ['alpha', 'beta'], can_close: true });
+    await call('POST', '/api/message-tokens', { projects: ['beta'], name: 'reader' });
+    expect((await call('GET', '/api/message-tokens')).json()).toMatchObject([
+      { name: 'reader', projects: ['beta'], can_close: false }, { name: 'runner', projects: ['alpha', 'beta'], can_close: true },
+    ]);
+  });
+
+  it.each([
+    ['no project', { projects: [], name: 'reader' }],
+    ['the old single project', { project: 'beta', name: 'reader' }],
+    ['a misspelled can_close', { projects: ['beta'], name: 'reader', canClose: true }],
+  ])('answers 400 for %s and issues nothing', async (_name, body) => {
+    expect((await call('POST', '/api/message-tokens', body)).statusCode).toBe(400);
+    expect(await listMessageTokens(db)).toEqual([]);
+  });
+
   it('answers 400 for a NUL in the project', async () => {
-    expect((await call('POST', '/api/message-tokens', { project: `a${String.fromCharCode(0)}b`, name: 'reader' })).statusCode).toBe(400);
+    expect((await call('POST', '/api/message-tokens', { projects: [`a${String.fromCharCode(0)}b`], name: 'reader' })).statusCode).toBe(400);
   });
 });
 

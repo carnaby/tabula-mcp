@@ -543,3 +543,54 @@ describe('private notes (migrations 0034 and 0035)', () => {
     }
   });
 });
+
+describe('Inbox tokens for several projects (migrations 0036 and 0037)', () => {
+  it('keeps every token on its project without the right to close, and can be rolled back and upgraded again', async () => {
+    const name = 'tabula_upgrade_token_projects';
+    await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    const url = new URL(upgradeUrl);
+    url.pathname = `/${name}`;
+    const c = postgres(url.href, { max: 1, onnotice: () => {} });
+    try {
+      await migrateUpTo(c, 35);
+      await c`INSERT INTO projects (id, name) VALUES ('alpha', 'Alpha'), ('beta', 'Beta')`;
+      await c`INSERT INTO message_tokens (project_id, name, token_sha256, revoked_at) VALUES
+        ('alpha', 'reader', 'h1', NULL), ('beta', 'reader', 'h2', NULL), ('beta', 'old', 'h3', now())`;
+      const before = await c`SELECT id, name, token_sha256, created_at, last_used_at, revoked_at FROM message_tokens ORDER BY token_sha256`;
+
+      await expect(runMigrations(url.href)).resolves.toBeUndefined();
+      const tokens = () => c`SELECT t.token_sha256 AS h, p.project_id AS p, t.can_close AS close, t.revoked_at IS NOT NULL AS revoked
+        FROM message_tokens t JOIN message_token_projects p ON p.token_id = t.id ORDER BY 1, 2`;
+      expect([...(await c`SELECT id, name, token_sha256, created_at, last_used_at, revoked_at FROM message_tokens ORDER BY token_sha256`)]).toEqual([...before]);
+      expect([...(await tokens())]).toEqual([
+        { h: 'h1', p: 'alpha', close: false, revoked: false },
+        { h: 'h2', p: 'beta', close: false, revoked: false },
+        { h: 'h3', p: 'beta', close: false, revoked: true },
+      ]);
+
+      // The rollback to the previous release: it knows one project per token, so a token with more of them is revoked.
+      const [multi] = await c`INSERT INTO message_tokens (name, token_sha256, can_close) VALUES ('multi', 'h4', true) RETURNING id`;
+      await c`INSERT INTO message_token_projects VALUES (${multi!.id}, 'alpha'), (${multi!.id}, 'beta')`;
+      await c.unsafe(`
+        ALTER TABLE message_tokens ADD COLUMN project_id text REFERENCES projects(id) ON DELETE RESTRICT;
+        UPDATE message_tokens t SET project_id = (SELECT min(p.project_id) FROM message_token_projects p WHERE p.token_id = t.id);
+        UPDATE message_tokens t SET revoked_at = now()
+          WHERE revoked_at IS NULL AND (SELECT count(*) FROM message_token_projects p WHERE p.token_id = t.id) > 1;
+        ALTER TABLE message_tokens ALTER COLUMN project_id SET NOT NULL;`);
+      await c`INSERT INTO message_tokens (project_id, name, token_sha256) VALUES ('alpha', 'made-by-old', 'h5')`;
+      expect([...(await c`SELECT token_sha256 AS h, project_id AS p, revoked_at IS NOT NULL AS revoked FROM message_tokens ORDER BY 1`)]).toEqual([
+        { h: 'h1', p: 'alpha', revoked: false }, { h: 'h2', p: 'beta', revoked: false }, { h: 'h3', p: 'beta', revoked: true },
+        { h: 'h4', p: 'alpha', revoked: true }, { h: 'h5', p: 'alpha', revoked: false },
+      ]);
+      // And back up: the migrations are already recorded, so the column goes by hand.
+      await c.unsafe(`
+        INSERT INTO message_token_projects (token_id, project_id) SELECT id, project_id FROM message_tokens ON CONFLICT DO NOTHING;
+        ALTER TABLE message_tokens DROP COLUMN project_id;`);
+      expect([...(await tokens())].filter((t) => t.h === 'h5')).toEqual([{ h: 'h5', p: 'alpha', close: false, revoked: false }]);
+    } finally {
+      await c.end();
+      await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
+    }
+  });
+});

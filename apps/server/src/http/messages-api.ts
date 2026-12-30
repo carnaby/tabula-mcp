@@ -74,8 +74,9 @@ export const messageRoutes: FastifyPluginAsync<{ db: Db }> = async (app, { db })
     if (p.kind !== 'session' || !isFresh(p.session, new Date())) {
       return reply.code(403).send({ error: 'fresh_auth_required', message: 'confirm with your passkey first (at most 5 minutes ago)' });
     }
-    const b = parse(z.object({ project: z.string(), name: z.string() }), req.body);
-    return reply.code(201).send(await createMessageToken(db, { projectId: b.project, name: b.name }));
+    // Strict: a misspelled can_close must not quietly issue another token than the person confirmed.
+    const b = parse(z.strictObject({ projects: z.array(z.string()), name: z.string(), can_close: z.boolean().optional() }), req.body);
+    return reply.code(201).send(await createMessageToken(db, { projects: b.projects, name: b.name, canClose: b.can_close }));
   });
 
   app.delete('/message-tokens/:id', { preHandler: requirePerson }, async (req) => revokeMessageToken(db, parse(idParams, req.params).id));

@@ -383,7 +383,7 @@ describe('private notes', () => {
     const cookie = await signedInCookie(db);
     const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
     const appToken = (await issueTestAccessToken(db, { resource: 'app', name: 'klara', scope: 'app inbox:read offline_access' })).value;
-    const inboxToken = (await createMessageToken(db, { projectId: 'demo', name: 'reader' })).value;
+    const inboxToken = (await createMessageToken(db, { projects: ['demo'], name: 'reader' })).value;
     const session = { cookie, origin: TEST_PUBLIC_URL };
 
     type Request = { as: string; headers: Record<string, string>; method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; url: string; payload?: object };

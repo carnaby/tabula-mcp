@@ -253,6 +253,20 @@
       "when": 1798540364080,
       "tag": "0035_notes_resource",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798636116508,
+      "tag": "0036_inbox_token_projects",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798636119737,
+      "tag": "0037_inbox_token_can_close",
+      "breakpoints": true
     }
   ]
 }

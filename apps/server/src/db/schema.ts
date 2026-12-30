@@ -486,19 +486,30 @@ export const messageEvents = pgTable(
   ],
 );
 
-/** Narrow tokens: each opens only the Inbox of one project. The value itself is never stored. */
+/** Narrow tokens: each opens only the Inbox of the projects in message_token_projects. The value itself is never stored. */
 export const messageTokens = pgTable(
   'message_tokens',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'restrict' }),
     name: text('name').notNull(),
     tokenSha256: text('token_sha256').notNull(),
+    /** Whether the token may set `done` on a message it took on itself. */
+    canClose: boolean('can_close').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
   },
   (t) => [uniqueIndex('message_tokens_sha256_idx').on(t.tokenSha256)],
+);
+
+/** The projects of a narrow token, chosen when it is created and never changed. */
+export const messageTokenProjects = pgTable(
+  'message_token_projects',
+  {
+    tokenId: uuid('token_id').notNull().references(() => messageTokens.id, { onDelete: 'cascade' }),
+    projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'restrict' }),
+  },
+  (t) => [primaryKey({ columns: [t.tokenId, t.projectId] })],
 );
 
 export const oauthResource = pgEnum('oauth_resource', ['mcp', 'api', 'app', 'notes']);

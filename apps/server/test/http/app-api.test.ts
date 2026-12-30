@@ -69,7 +69,7 @@ describe('authentication', () => {
     let cookie = '';
     beforeEach(async () => {
       await seedProject(db, 'beta');
-      inboxToken = (await createMessageToken(db, { projectId: 'beta', name: 'reader' })).value;
+      inboxToken = (await createMessageToken(db, { projects: ['beta'], name: 'reader' })).value;
       notesToken = (await issueTestAccessToken(db, { resource: 'notes' })).value;
       cookie = await signedInCookie(db);
     });

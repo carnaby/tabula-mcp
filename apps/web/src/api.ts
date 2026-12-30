@@ -173,7 +173,8 @@ export const api = {
     request<MessageSummary>('POST', `/messages/${id}/approval`, b),
   deleteMessage: (id: string) => request<void>('DELETE', `/messages/${id}`),
   messageTokens: (signal?: S) => request<MessageToken[]>('GET', '/message-tokens', undefined, signal),
-  createMessageToken: (project: string, name: string) => request<{ token: MessageToken; value: string }>('POST', '/message-tokens', { project, name }),
+  createMessageToken: (projects: string[], name: string, canClose: boolean) =>
+    request<{ token: MessageToken; value: string }>('POST', '/message-tokens', { projects, name, can_close: canClose }),
   revokeMessageToken: (id: string) => request<MessageToken>('DELETE', `/message-tokens/${id}`),
   recall: (project: string, signal?: S, agent?: string) =>
     request<RecallPreview>('GET', `/recall/${encodeURIComponent(project)}${qs({ agent })}`, undefined, signal),

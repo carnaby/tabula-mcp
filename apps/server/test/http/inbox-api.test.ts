@@ -34,7 +34,7 @@ const send = (to = 'beta', from = 'alpha') =>
 beforeEach(async () => {
   await seedProject(db, 'alpha');
   await seedProject(db, 'beta');
-  const created = await createMessageToken(db, { projectId: 'beta', name: 'reader' });
+  const created = await createMessageToken(db, { projects: ['beta'], name: 'reader' });
   token = created.value;
   tokenId = created.token.id;
   message = await send();
@@ -53,21 +53,21 @@ describe('narrow token issuing', () => {
   });
 
   it('refuses a bad name, an unknown project and global', async () => {
-    await expect(createMessageToken(db, { projectId: 'beta', name: 'Bad Name' })).rejects.toMatchObject({ code: 'bad_request' });
-    await expect(createMessageToken(db, { projectId: 'nope', name: 'x' })).rejects.toMatchObject({ code: 'not_found' });
-    await expect(createMessageToken(db, { projectId: 'global', name: 'x' })).rejects.toMatchObject({ code: 'bad_request' });
-    await expect(createMessageToken(db, { projectId: `a${String.fromCharCode(0)}b`, name: 'x' })).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(createMessageToken(db, { projects: ['beta'], name: 'Bad Name' })).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(createMessageToken(db, { projects: ['nope'], name: 'x' })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(createMessageToken(db, { projects: ['global'], name: 'x' })).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(createMessageToken(db, { projects: [`a${String.fromCharCode(0)}b`], name: 'x' })).rejects.toMatchObject({ code: 'bad_request' });
   });
 
   it('creates one active token when several with the same name are created at once', async () => {
     // Open the pool's connections first; otherwise the creations wait for new connections one by one and never overlap.
     await Promise.all(Array.from({ length: 8 }, () => db.execute(sql`SELECT pg_sleep(0.05)`)));
-    const results = await Promise.allSettled(Array.from({ length: 8 }, () => createMessageToken(db, { projectId: 'alpha', name: 'racer' })));
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () => createMessageToken(db, { projects: ['alpha'], name: 'racer' })));
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((r) => r.status === 'rejected').map((r) => (r as PromiseRejectedResult).reason)).toEqual(
       Array.from({ length: 7 }, () => expect.objectContaining({ code: 'conflict' })),
     );
-    expect((await listMessageTokens(db)).filter((t) => t.project === 'alpha' && t.name === 'racer' && !t.revoked_at)).toHaveLength(1);
+    expect((await listMessageTokens(db)).filter((t) => t.projects.includes('alpha') && t.name === 'racer' && !t.revoked_at)).toHaveLength(1);
   });
 
   it('never writes the token to the log', async () => {
@@ -367,6 +367,181 @@ describe('what the narrow token never opens', () => {
   });
 });
 
+describe('a token for several projects', () => {
+  let several: string;
+  beforeEach(async () => {
+    await seedProject(db, 'gamma');
+    several = (await createMessageToken(db, { projects: ['beta', 'alpha', 'beta'], name: 'multi' })).value;
+  });
+
+  it('lists the messages of all its projects in one feed, oldest change first, and of no other', async () => {
+    const toAlpha = await send('alpha', 'beta');
+    await send('gamma', 'alpha');
+    const feed = (await call('GET', base, undefined, several)).json();
+    expect(feed.items.map((m: { id: string; to: string }) => [m.id, m.to])).toEqual([[message.id, 'beta'], [toAlpha.id, 'alpha']]);
+  });
+
+  it('pages over all its projects with one cursor', async () => {
+    await db.execute(sql`INSERT INTO messages (to_project, from_project, type, title, body, source, created_by, updated_at)
+      SELECT CASE WHEN n % 2 = 0 THEN 'alpha' ELSE 'beta' END, 'gamma', 'request', 'M' || n, 'Text', 'agent', 'test',
+        timestamptz '2030-01-01 00:00:00+00' + n * interval '1 microsecond'
+      FROM generate_series(1, 201) n`);
+    const page1 = (await call('GET', `${base}?since=2030-01-01T00:00:00Z`, undefined, several)).json();
+    const page2 = (await call('GET', `${base}?cursor=${page1.next_cursor}`, undefined, several)).json();
+    expect(page1.truncated).toBe(true);
+    expect(page2.truncated).toBe(false);
+    const titles = [...page1.items, ...page2.items].map((m: { title: string }) => m.title);
+    expect(titles).toEqual(Array.from({ length: 201 }, (_, i) => `M${i + 1}`));
+  });
+
+  it('reads and answers a message of each of its projects; one of another project does not exist', async () => {
+    const toAlpha = await send('alpha', 'beta');
+    const toGamma = await send('gamma', 'alpha');
+    for (const m of [message, toAlpha]) {
+      expect((await call('GET', `${base}/${m.id}`, undefined, several)).statusCode).toBe(200);
+      expect((await call('PATCH', `${base}/${m.id}`, { expected_version: 1, reply: 'Seen' }, several)).statusCode).toBe(200);
+    }
+    const missing = await call('GET', `${base}/00000000-0000-4000-8000-000000000000`, undefined, several);
+    const foreign = await call('GET', `${base}/${toGamma.id}`, undefined, several);
+    expect(foreign.statusCode).toBe(404);
+    expect(foreign.body.replaceAll(toGamma.id, 'ID')).toBe(missing.body.replaceAll('00000000-0000-4000-8000-000000000000', 'ID'));
+    expect((await call('PATCH', `${base}/${toGamma.id}`, { expected_version: 1, reply: 'Hi' }, several)).statusCode).toBe(404);
+    expect(await getMessage(db, toGamma.id)).toMatchObject({ version: 1 });
+  });
+
+  it('answers a new message and hands it to the author in one change, and the approval names that version', async () => {
+    const res = await call('PATCH', `${base}/${message.id}`, { expected_version: 1, reply: '  Findings\n', status: 'waiting', waiting_on: 'author' }, several);
+    expect(res.json()).toMatchObject({ status: 'waiting', waiting_on: 'author', version: 2 });
+    await approveMessage(db, message.id, { expectedVersion: 2, reply: null, passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    const detail = (await call('GET', `${base}/${message.id}`, undefined, several)).json();
+    expect(detail.approval.version).toBe(res.json().version);
+    expect(detail.events[1]).toMatchObject({ actor: 'token:multi', version: 2, reply: 'Findings' });
+  });
+
+  it('refuses no project, too many, and global or an unknown one among good ones, and issues nothing', async () => {
+    const before = (await listMessageTokens(db)).length;
+    const attempt = (projects: string[]) => createMessageToken(db, { projects, name: 'x' });
+    await expect(attempt([])).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(attempt(Array.from({ length: 101 }, (_, i) => `p${i}`))).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(attempt(['beta', 'global'])).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(attempt(['beta', 'nope'])).rejects.toMatchObject({ code: 'not_found' });
+    expect(await listMessageTokens(db)).toHaveLength(before);
+  });
+
+  it('cannot share a name with an active token it has any project in common with', async () => {
+    await expect(createMessageToken(db, { projects: ['gamma', 'beta'], name: 'reader' })).rejects.toMatchObject({
+      code: 'conflict', message: expect.stringContaining('"beta" already has'),
+    });
+    await expect(createMessageToken(db, { projects: ['gamma', 'alpha'], name: 'reader' })).resolves.toBeDefined();
+  });
+
+  it('creates one active token when overlapping sets in opposite orders are created at once', async () => {
+    await Promise.all(Array.from({ length: 8 }, () => db.execute(sql`SELECT pg_sleep(0.05)`)));
+    const results = await Promise.allSettled(
+      Array.from({ length: 8 }, (_, i) => createMessageToken(db, { projects: i % 2 ? ['alpha', 'beta', 'gamma'] : ['gamma', 'beta', 'alpha'], name: 'racer' })),
+    );
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected').map((r) => (r as PromiseRejectedResult).reason)).toEqual(
+      Array.from({ length: 7 }, () => expect.objectContaining({ code: 'conflict' })),
+    );
+  });
+});
+
+describe('a token that may close what it took on', () => {
+  let closer: string;
+  const url = () => `${base}/${message.id}`;
+  const full = { source: 'agent', label: 'other-agent', access: 'full' } as const;
+  const author = { source: 'human', label: 'human', access: 'full' } as const;
+  const patch = (body: object, bearer = closer) => call('PATCH', url(), body, bearer);
+  const refused = async (res: Awaited<ReturnType<typeof call>>) => {
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ message: 'an inbox token can only close a message that it set to in_progress itself' });
+    expect((await getMessage(db, message.id))!.closedAt).toBeNull();
+  };
+  beforeEach(async () => {
+    closer = (await createMessageToken(db, { projects: ['beta'], name: 'closer', canClose: true })).value;
+  });
+
+  it('closes approved work it took on, with the result', async () => {
+    await approveMessage(db, message.id, { expectedVersion: 1, reply: 'Go', passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    await patch({ expected_version: 2, status: 'in_progress' });
+    await patch({ expected_version: 3, reply: 'Half way' });
+    const res = await patch({ expected_version: 4, status: 'done', reply: 'Changed two files' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ status: 'done', version: 5 });
+    expect(await getMessage(db, message.id)).toMatchObject({ status: 'done', closedAt: expect.any(Date) });
+    expect((await listMessageEvents(db, message.id)).at(-1)).toMatchObject({ actor: 'token:closer', toStatus: 'done', reply: 'Changed two files' });
+    // Closed is closed, also for the token that did it.
+    expect((await patch({ expected_version: 5, status: 'in_progress' })).statusCode).toBe(403);
+  });
+
+  it.each([undefined, '  '])('needs a reply to close (%j)', async (reply) => {
+    await patch({ expected_version: 1, status: 'in_progress' });
+    expect((await patch({ expected_version: 2, status: 'done', reply })).statusCode).toBe(400);
+    expect(await getMessage(db, message.id)).toMatchObject({ status: 'in_progress', version: 2 });
+  });
+
+  it('does not close a new, a waiting or an approved message', async () => {
+    await refused(await patch({ expected_version: 1, status: 'done', reply: 'x' }));
+    await patch({ expected_version: 1, status: 'in_progress' });
+    await patch({ expected_version: 2, status: 'waiting', waiting_on: 'sender' });
+    await refused(await patch({ expected_version: 3, status: 'done', reply: 'x' }));
+    await approveMessage(db, message.id, { expectedVersion: 3, reply: null, passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    await refused(await patch({ expected_version: 4, status: 'done', reply: 'x' }));
+  });
+
+  it.each([
+    ['another agent', full],
+    ['the author', author],
+  ])('does not close a message %s set to in progress', async (_name, actor) => {
+    await updateMessage(db, message.id, { expectedVersion: 1, status: 'in_progress' }, actor);
+    await refused(await patch({ expected_version: 2, status: 'done', reply: 'x' }));
+  });
+
+  it('does not close a message another token took on, nor one that was taken over since', async () => {
+    await patch({ expected_version: 1, status: 'in_progress' }, token);
+    await refused(await patch({ expected_version: 2, status: 'done', reply: 'x' }));
+    await patch({ expected_version: 2, status: 'waiting', waiting_on: 'sender' });
+    await patch({ expected_version: 3, status: 'in_progress' });
+    await updateMessage(db, message.id, { expectedVersion: 4, status: 'waiting', waitingOn: 'sender' }, full);
+    await updateMessage(db, message.id, { expectedVersion: 5, status: 'in_progress' }, full);
+    await refused(await patch({ expected_version: 6, status: 'done', reply: 'x' }));
+  });
+
+  it('does not close work whose approval the author withdrew meanwhile', async () => {
+    await approveMessage(db, message.id, { expectedVersion: 1, reply: null, passkey: { name: 'Phone', credentialId: 'cred-1' } });
+    await patch({ expected_version: 2, status: 'in_progress' });
+    await updateMessage(db, message.id, { expectedVersion: 3, reply: 'Stop' }, author);
+    expect((await patch({ expected_version: 3, status: 'done', reply: 'x' })).statusCode).toBe(403);
+    expect(await getMessage(db, message.id)).toMatchObject({ status: 'waiting', waitingOn: 'author' });
+  });
+
+  it('goes by the status of the message too, which a rollback of the server changes without a history entry', async () => {
+    await patch({ expected_version: 1, status: 'in_progress' });
+    await db.execute(sql`UPDATE messages SET status = 'waiting', waiting_on = 'sender', version = 3 WHERE id = ${message.id}`);
+    await refused(await patch({ expected_version: 3, status: 'done', reply: 'x' }));
+  });
+
+  it('answers a stale version with 409 and changes nothing', async () => {
+    await patch({ expected_version: 1, status: 'in_progress' });
+    await updateMessage(db, message.id, { expectedVersion: 2, reply: 'One more thing' }, author);
+    expect((await patch({ expected_version: 2, status: 'done', reply: 'x' })).statusCode).toBe(409);
+    expect(await getMessage(db, message.id)).toMatchObject({ status: 'in_progress', version: 3 });
+  });
+
+  it.each([['rejected'], ['approved'], ['new']])('still cannot set %s', async (status) => {
+    await patch({ expected_version: 1, status: 'in_progress' });
+    expect((await patch({ expected_version: 2, status, reply: 'x' })).statusCode).toBe(403);
+  });
+
+  it('is only for a token issued with it: any other cannot close even its own work', async () => {
+    await patch({ expected_version: 1, status: 'in_progress' }, token);
+    const res = await patch({ expected_version: 2, status: 'done', reply: 'x' }, token);
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ message: 'this inbox token can only set in_progress or waiting' });
+  });
+});
+
 describe('authentication of the narrow API', () => {
   it.each([
     ['an /api OAuth token', TEST_TOKEN],
@@ -435,7 +610,7 @@ describe('authentication of the narrow API', () => {
   });
 
   it('keeps a second token of the project working', async () => {
-    const second = await createMessageToken(db, { projectId: 'beta', name: 'rotated' });
+    const second = await createMessageToken(db, { projects: ['beta'], name: 'rotated' });
     await revokeMessageToken(db, tokenId);
     expect((await call('GET', base, undefined, second.value)).statusCode).toBe(200);
   });
